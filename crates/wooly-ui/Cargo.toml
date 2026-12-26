@@ -1,0 +1,20 @@
+[package]
+name = "wooly-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Darkline theme, fonts, icons, widgets, shell chrome, and standard modal dialogs for the Wooly app suite"
+
+[build-dependencies]
+resvg.workspace = true
+
+[dependencies]
+egui.workspace = true
+image.workspace = true
+wooly-settings.workspace = true
+
+[dev-dependencies]
+eframe.workspace = true
+egui = { version = "0.38.1", features = ["default_fonts"] }
+egui_kittest.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "wooly-settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Shared settings persistence, atomic writes, and theme preference types for the Wooly app suite"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

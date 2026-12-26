@@ -1,0 +1,23 @@
+[package]
+name = "wooly-updater"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Shared GitHub Releases self-updater with SHA-256 verification for the Wooly app suite"
+
+[dependencies]
+anyhow.workspace = true
+flate2.workspace = true
+ring.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+zip.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tar.workspace = true
+
+[dev-dependencies]
+tar.workspace = true

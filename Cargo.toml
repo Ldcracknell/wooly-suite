@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wooly-settings",
+    "crates/wooly-updater",
+    "crates/wooly-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+repository = "https://github.com/Ldcracknell/wooly-suite"
+
+[workspace.dependencies]
+anyhow = "1.0"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "system_fonts", "wayland", "web_screen_reader", "wgpu", "x11"] }
+egui = "0.38.1"
+egui_kittest = { version = "0.38.1", features = ["wgpu"] }
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+resvg = { version = "0.44", default-features = false }
+ring = "0.17"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = { version = "0.4", default-features = false }
+ureq = { version = "~3.1.4", default-features = false, features = ["rustls"] }
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+
+wooly-settings = { path = "crates/wooly-settings", version = "0.1.0" }
