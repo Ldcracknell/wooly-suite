@@ -1,4 +1,4 @@
-//! Shared Darkline shell chrome: CSD titlebar/resize/border, sidebar handles, menus, toasts, overlays, and galley caching.
+//! Shared Wooly shell chrome: CSD titlebar/resize/border, sidebar handles, menus, toasts, overlays, and galley caching.
 
 use crate::theme::{font_atlas_epoch, ThemeColors};
 use crate::widgets::{
@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use wooly_settings::ColorTheme;
 
-/// Standard Darkline top tab-strip / CSD titlebar height.
+/// Standard top tab-strip / CSD titlebar height.
 pub const TOP_BAR_HEIGHT: f32 = 38.0;
 
 /// Standard primary workspace toolbar height inside the workspace card.
@@ -38,7 +38,7 @@ pub const TOAST_FADE_MS: f32 = 350.0;
 pub static CSD_BORDER_LAYER_ID: LazyLock<LayerId> =
     LazyLock::new(|| LayerId::new(Order::Foreground, Id::unique("wooly_csd_border")));
 
-/// Standard [`egui::ViewportBuilder`] for every Darkline CSD Wooly app.
+/// Standard [`egui::ViewportBuilder`] for every CSD Wooly app.
 pub fn default_viewport_builder(
     title: impl Into<String>,
     app_id: impl Into<String>,
@@ -231,7 +231,7 @@ pub fn toast_alpha(elapsed: Duration) -> f32 {
     }
 }
 
-/// Paint a transient Darkline floating toast pill bottom-centered `14px` above `canvas_rect.bottom()`.
+/// Paint a transient floating toast pill bottom-centered `14px` above `canvas_rect.bottom()`.
 pub fn paint_floating_toast(
     ctx: &egui::Context,
     theme: &ThemeColors,
@@ -276,7 +276,7 @@ pub fn paint_floating_toast(
     painter.galley(rect.min + pad, galley, text_color);
 }
 
-/// Paint the full-window Darkline drag-and-drop overlay (`Order::Tooltip`, theme-aware scrim,
+/// Paint the full-window drag-and-drop overlay (`Order::Tooltip`, theme-aware scrim,
 /// `2px accent` dashed/inset border around `canvas_rect`, centered `bg_surface` card).
 pub fn paint_drop_files_overlay(
     ctx: &egui::Context,
@@ -350,7 +350,7 @@ pub fn paint_busy_overlay(ctx: &egui::Context, id: &'static str, label: &str) {
         });
 }
 
-/// Horizontal scrollable toolbar wrapper with hidden scrollbar and Darkline edge-fade overflow hints.
+/// Horizontal scrollable toolbar wrapper with hidden scrollbar and edge-fade overflow hints.
 pub fn horizontal_toolbar_scroll(
     ui: &mut Ui,
     theme: &ThemeColors,
@@ -414,7 +414,7 @@ pub fn paint_horizontal_overflow_hints<R>(
     }
 }
 
-/// Standard Darkline menu button with optional right-aligned shortcut text; closes menu on click.
+/// Standard menu button with optional right-aligned shortcut text; closes menu on click.
 pub fn menu_item(ui: &mut Ui, label: &str, shortcut: &str) -> bool {
     let button = if shortcut.is_empty() {
         egui::Button::new(label)
@@ -429,7 +429,7 @@ pub fn menu_item(ui: &mut Ui, label: &str, shortcut: &str) -> bool {
     }
 }
 
-/// Checkable Darkline menu button (`"✓  "` / `"    "` prefix) with optional shortcut; closes menu on click.
+/// Checkable menu button (`"✓  "` / `"    "` prefix) with optional shortcut; closes menu on click.
 pub fn check_menu_item(ui: &mut Ui, checked: bool, label: &str, shortcut: &str) -> bool {
     let text = if checked {
         format!("✓  {label}")

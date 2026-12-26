@@ -1,4 +1,4 @@
-//! Interactive Darkline component & standard modal gallery (`cargo run -p wooly-ui --example gallery`).
+//! Interactive Wooly UI component & standard modal gallery (`cargo run -p wooly-ui --example gallery`).
 
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -16,9 +16,9 @@ use wooly_ui::modal::{
     UpdateDialogSummary, UpdateDialogView,
 };
 use wooly_ui::widgets::{
-    darkline_button, darkline_slider, hairline_frame, icon_button, icon_button_compact,
-    panel_frame, section_label, segmented_control, segmented_control_full_width, subtle_divider,
-    tab_pill, toolbar_action_button, workspace_card_frame, ButtonKind,
+    action_button, hairline_frame, icon_button, icon_button_compact, panel_frame, section_label,
+    segmented_control, segmented_control_full_width, slider, subtle_divider, tab_pill,
+    toolbar_action_button, workspace_card_frame, ButtonKind,
 };
 use wooly_ui::{apply_theme, resolve_theme, ColorTheme, ThemeColors};
 
@@ -199,7 +199,7 @@ impl eframe::App for GalleryApp {
                             ui.vertical(|ui| {
                                 ui.set_max_width(820.0);
                                 ui.label(
-                                    egui::RichText::new("Wooly Suite — Darkline Gallery")
+                                    egui::RichText::new("Wooly Suite — UI Gallery")
                                         .size(18.0)
                                         .strong(),
                                 );
@@ -230,10 +230,10 @@ impl eframe::App for GalleryApp {
                                             self.theme_applied = false;
                                         }
                                         subtle_divider(ui, &theme);
-                                        if darkline_button(ui, &theme, "Primary", ButtonKind::Primary) {
+                                        if action_button(ui, &theme, "Primary", ButtonKind::Primary) {
                                             self.show_toast("Primary button clicked");
                                         }
-                                        if darkline_button(
+                                        if action_button(
                                             ui,
                                             &theme,
                                             "Secondary",
@@ -241,7 +241,7 @@ impl eframe::App for GalleryApp {
                                         ) {
                                             self.show_toast("Secondary button clicked");
                                         }
-                                        if darkline_button(ui, &theme, "Danger", ButtonKind::Danger) {
+                                        if action_button(ui, &theme, "Danger", ButtonKind::Danger) {
                                             self.show_toast("Danger button clicked");
                                         }
                                         if toolbar_action_button(ui, &theme, "Toolbar", false) {
@@ -276,7 +276,7 @@ impl eframe::App for GalleryApp {
                                     ui.add_space(6.0);
                                     ui.horizontal(|ui| {
                                         ui.label(format!("Slider: {}", self.slider_val));
-                                        darkline_slider(
+                                        slider(
                                             ui,
                                             &theme,
                                             &mut self.slider_val,
@@ -311,7 +311,7 @@ impl eframe::App for GalleryApp {
                                             ("Shortcuts", ActiveModal::Shortcuts),
                                             ("About", ActiveModal::About),
                                         ] {
-                                            if darkline_button(
+                                            if action_button(
                                                 ui,
                                                 &theme,
                                                 label,
@@ -458,7 +458,7 @@ impl eframe::App for GalleryApp {
                     let info = AboutInfo {
                         app_name: "Wooly Gallery",
                         version: env!("CARGO_PKG_VERSION"),
-                        tagline: "Darkline component & dialog reference.",
+                        tagline: "Wooly UI component & dialog reference.",
                         description: "Preview every shared wooly-ui widget, color token, and standard modal dialog.",
                         details: &[("Engine", "Rust · egui · wgpu"), ("Suite", "wooly-suite")],
                     };
@@ -486,7 +486,7 @@ impl eframe::App for GalleryApp {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: default_viewport_builder(
-            "Wooly Suite — Darkline Gallery",
+            "Wooly Suite — UI Gallery",
             "dev.woolymelon.WoolyGallery",
             None,
         ),
@@ -494,7 +494,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Wooly Suite — Darkline Gallery",
+        "Wooly Suite — UI Gallery",
         options,
         Box::new(|cc| Ok(Box::new(GalleryApp::new(cc)))),
     )

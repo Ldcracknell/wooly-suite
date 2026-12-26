@@ -1,4 +1,4 @@
-# Wooly Suite — Darkline Human Interface Guidelines (`DESIGN.md`)
+# Wooly Suite — Human Interface Guidelines (`DESIGN.md`)
 
 This document is the **single source of truth** for visual design, interaction patterns, copy, chrome geometry, and shared plumbing across every `wooly-*` desktop application (`wooly-paint`, `wooly-docs`, and all future Wooly apps).
 
@@ -8,7 +8,7 @@ This document is the **single source of truth** for visual design, interaction p
 
 ## 1. Visual Identity & Tokens (`wooly_ui::theme`)
 
-Every Wooly app uses the **Darkline** aesthetic: OLED-dark default (`ThemeColors::DARK`) and crisp neutral light (`ThemeColors::LIGHT`), 1 px hairlines, zero drop shadows (`Shadow::NONE`), and monochrome Lucide stroke iconography tinted from semantic text tokens.
+Every Wooly app shares a **flat, neutral-monochrome, hairline-bordered UI**: OLED dark (`ThemeColors::DARK`) and crisp light (`ThemeColors::LIGHT`), `1px` borders, zero drop shadows (`Shadow::NONE`), and uniform-stroke Lucide iconography tinted from semantic text tokens so user content provides the color.
 
 ### Color Palette
 
@@ -91,10 +91,10 @@ Every Wooly desktop app uses a borderless Client-Side Decorated (CSD) shell buil
 |---|---|---|
 | Standard icon button | `icon_button` / `icon_button_tex` | `28×28`, `16px` glyph, `6px` radius |
 | Compact toolbar icon button | `icon_button_compact*` | `24×24`, `14px` glyph, `6px` radius |
-| Modal / form button | `darkline_button(..., ButtonKind)` | `min 72×28`, `13pt`, `6px` radius (`Primary`, `Secondary`, `Danger`) |
+| Modal / form button | `action_button(..., ButtonKind)` | `min 72×28`, `13pt`, `6px` radius (`Primary`, `Secondary`, `Danger`) |
 | Inline toolbar action pill | `toolbar_action_button` | `22px` height, `11.5pt`, `5px` radius — **never use in modal footers** |
 | Segmented control | `segmented_control` / `_full_width` | `26px` / `28px` height, `bg_elevated` track, `bg_active` selected pill |
-| Integer slider | `darkline_slider` | `18px` hit height, `4px` track, `5px`/`5.5px` thumb + `bg_surface` halo |
+| Integer slider | `slider` | `18px` hit height, `4px` track, `5px`/`5.5px` thumb + `bg_surface` halo |
 | Tab pill | `tab_pill_with_tooltip*` | `26px` height, `13px` icon, `12pt` label, `•` modified dot, hover-reveal close |
 | Section label | `section_label` | `11pt` strong `text_muted` |
 

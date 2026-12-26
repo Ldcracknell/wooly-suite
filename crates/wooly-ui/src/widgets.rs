@@ -1,4 +1,4 @@
-//! Reusable Darkline widgets (source of truth: `wooly-paint`).
+//! Reusable Wooly UI widgets (flat, neutral-monochrome, hairline-bordered).
 
 use crate::icons::IconProvider;
 use crate::theme::ThemeColors;
@@ -13,7 +13,7 @@ pub const WINDOW_CONTROL_W: f32 = 34.0;
 pub const WINDOW_CONTROL_H: f32 = 26.0;
 pub const WINDOW_CONTROL_SPACING: f32 = 2.0;
 
-/// Semantic role for a standard Darkline modal / form action button.
+/// Semantic role for a standard Wooly modal / form action button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
     Primary,
@@ -21,8 +21,8 @@ pub enum ButtonKind {
     Danger,
 }
 
-/// Standard Darkline modal & dialog action button (`72×28` minimum, `13pt`, `6px` radius).
-pub fn darkline_button(
+/// Standard Wooly modal & dialog action button (`72×28` minimum, `13pt`, `6px` radius).
+pub fn action_button(
     ui: &mut Ui,
     theme: &ThemeColors,
     label: impl Into<String>,
@@ -122,7 +122,7 @@ pub fn toolbar_action_button(
     resp.clicked()
 }
 
-/// Standard `28×28` Darkline icon button (`16px` glyph).
+/// Standard `28×28` Wooly icon button (`16px` glyph).
 pub fn icon_button<K: Copy, P: IconProvider<K>>(
     ui: &mut Ui,
     atlas: &mut P,
@@ -135,7 +135,7 @@ pub fn icon_button<K: Copy, P: IconProvider<K>>(
     icon_button_tex(ui, &handle, theme, active, tooltip)
 }
 
-/// Compact `24×24` Darkline toolbar icon button (`14px` glyph).
+/// Compact `24×24` Wooly toolbar icon button (`14px` glyph).
 pub fn icon_button_compact<K: Copy, P: IconProvider<K>>(
     ui: &mut Ui,
     atlas: &mut P,
@@ -148,7 +148,7 @@ pub fn icon_button_compact<K: Copy, P: IconProvider<K>>(
     icon_button_compact_tex(ui, &handle, theme, active, tooltip)
 }
 
-/// Compact `24×24` Darkline toolbar icon button whose tooltip is computed lazily on hover.
+/// Compact `24×24` Wooly toolbar icon button whose tooltip is computed lazily on hover.
 pub fn icon_button_compact_lazy<K: Copy, P: IconProvider<K>>(
     ui: &mut Ui,
     atlas: &mut P,
@@ -449,8 +449,8 @@ pub fn segmented_control_full_width(
     response
 }
 
-/// Darkline integer slider (`4px` track, `10px`/`11px` circular thumb with surface halo).
-pub fn darkline_slider(
+/// Wooly integer slider (`4px` track, `10px`/`11px` circular thumb with surface halo).
+pub fn slider(
     ui: &mut Ui,
     theme: &ThemeColors,
     value: &mut i32,
@@ -636,7 +636,7 @@ pub fn window_control_button(
     hover_tooltip(response, tooltip)
 }
 
-/// Darkline document tab pill with eager `&str` tooltip (primarily convenient for tests/galleries).
+/// Document tab pill with eager `&str` tooltip (primarily convenient for tests/galleries).
 #[allow(clippy::too_many_arguments)]
 pub fn tab_pill<K: Copy, P: IconProvider<K>>(
     ui: &mut Ui,
@@ -662,7 +662,7 @@ pub fn tab_pill<K: Copy, P: IconProvider<K>>(
     )
 }
 
-/// Darkline document tab pill (`26px` tall) with leading icon, title, modified dot, and hover-reveal close button.
+/// Document tab pill (`26px` tall) with leading icon, title, modified dot, and hover-reveal close button.
 #[allow(clippy::too_many_arguments)]
 pub fn tab_pill_with_tooltip<K: Copy, P: IconProvider<K>>(
     ui: &mut Ui,
@@ -689,7 +689,7 @@ pub fn tab_pill_with_tooltip<K: Copy, P: IconProvider<K>>(
     )
 }
 
-/// Darkline document tab pill backed directly by icon [`TextureHandle`]s.
+/// Document tab pill backed directly by icon [`TextureHandle`]s.
 #[allow(clippy::too_many_arguments)]
 pub fn tab_pill_with_tooltip_tex(
     ui: &mut Ui,

@@ -1,4 +1,4 @@
-//! Darkline modal window shell, layout primitives, and standard Wooly suite dialogs.
+//! Wooly modal window shell, layout primitives, and standard suite dialogs.
 //!
 //! Every Wooly app shares these modal primitives and standard dialogs so flows like
 //! "Unsaved changes", "Crash recovery", "Replace existing file?", "Alert", "Updates",
@@ -6,11 +6,11 @@
 //! and keyboard behavior across the entire suite.
 
 use crate::theme::ThemeColors;
-use crate::widgets::{darkline_button, ButtonKind};
+use crate::widgets::{action_button, ButtonKind};
 use egui::{Align2, Color32, CornerRadius, Frame, Id, Key, LayerId, Order, Pos2, Sense, Stroke, Ui, Vec2};
 use std::path::Path;
 
-/// Canonical Darkline modal widths (source of truth: `wooly-paint`).
+/// Canonical modal widths across the Wooly suite.
 pub const WIDTH_ALERT: f32 = 320.0;
 pub const WIDTH_CONFIRM_DELETE: f32 = 320.0;
 pub const WIDTH_UPDATE: f32 = 320.0;
@@ -29,7 +29,7 @@ pub enum ModalMode {
     Floating { default_pos: Pos2 },
 }
 
-/// Configuration for rendering a Darkline modal via [`show_modal_window`].
+/// Configuration for rendering a modal via [`show_modal_window`].
 #[derive(Clone, Copy, Debug)]
 pub struct ModalConfig<'a> {
     /// Stable dialog title / window ID seed (e.g. `"Unsaved changes"`).
@@ -46,7 +46,7 @@ pub struct ModalConfig<'a> {
 }
 
 impl<'a> ModalConfig<'a> {
-    /// Standard blocking, centered Darkline modal with Escape dismissal and `just_opened` tracking.
+    /// Standard blocking, centered modal with Escape dismissal and `just_opened` tracking.
     pub const fn blocking(id: &'a str, width: f32) -> Self {
         Self {
             id,
@@ -87,7 +87,7 @@ pub enum ModalWindowResult<T> {
     Body(T),
 }
 
-/// Paint the full-viewport Darkline blocking modal scrim (`alpha = 140`, `Order::Middle`).
+/// Paint the full-viewport blocking modal scrim (`alpha = 140`, `Order::Middle`).
 pub fn paint_scrim(ctx: &egui::Context) {
     let rect = ctx.viewport_rect();
     egui::Area::new(Id::unique("wooly_modal_scrim"))
@@ -101,7 +101,7 @@ pub fn paint_scrim(ctx: &egui::Context) {
         });
 }
 
-/// Standard Darkline modal window frame (`bg_surface`, `1px border_strong`, `10px` radius, `16px` margin).
+/// Standard modal window frame (`bg_surface`, `1px border_strong`, `10px` radius, `16px` margin).
 pub fn modal_frame(theme: &ThemeColors) -> Frame {
     Frame::new()
         .fill(theme.bg_surface)
@@ -110,8 +110,8 @@ pub fn modal_frame(theme: &ThemeColors) -> Frame {
         .inner_margin(egui::Margin::same(16))
 }
 
-/// Render a Darkline modal shell with scrim, `set_modal_layer` focus isolation, Escape consumption,
-/// `just_opened` frame guard, and canonical Darkline framing.
+/// Render a Wooly modal shell with scrim, `set_modal_layer` focus isolation, Escape consumption,
+/// `just_opened` frame guard, and canonical hairline framing.
 pub fn show_modal_window<T>(
     ctx: &egui::Context,
     theme: &ThemeColors,
@@ -176,7 +176,7 @@ pub fn show_modal_window<T>(
     }
 }
 
-/// Primary Darkline modal heading (`16pt`, `text_primary`, strong, followed by `8px` space).
+/// Primary modal heading (`16pt`, `text_primary`, strong, followed by `8px` space).
 pub fn heading(ui: &mut Ui, theme: &ThemeColors, text: &str) {
     ui.label(
         egui::RichText::new(text)
@@ -229,7 +229,7 @@ pub enum ConfirmAction {
     Cancel,
 }
 
-/// Render a standard Darkline `[Cancel] [Confirm]` right-aligned footer row.
+/// Render a standard `[Cancel] [Confirm]` right-aligned footer row.
 ///
 /// Pass `allow_enter = true` only when Enter confirmation is safe (not on unguarded destructive
 /// deletes unless explicitly intended).
@@ -245,10 +245,10 @@ pub fn confirm_cancel_row(
     let mut action = None;
     let enter = allow_enter && enter_pressed(ctx, just_opened);
     right_aligned_row(ui, |ui| {
-        if darkline_button(ui, theme, confirm_label, kind) || enter {
+        if action_button(ui, theme, confirm_label, kind) || enter {
             action = Some(ConfirmAction::Confirm);
         }
-        if action.is_none() && darkline_button(ui, theme, "Cancel", ButtonKind::Secondary) {
+        if action.is_none() && action_button(ui, theme, "Cancel", ButtonKind::Secondary) {
             action = Some(ConfirmAction::Cancel);
         }
     });
@@ -302,13 +302,13 @@ pub fn show_unsaved_changes_body(
     ui.add_space(12.0);
     let mut action = None;
     right_aligned_row(ui, |ui| {
-        if darkline_button(ui, theme, "Save", ButtonKind::Primary) {
+        if action_button(ui, theme, "Save", ButtonKind::Primary) {
             action = Some(UnsavedChangesAction::Save);
         }
-        if action.is_none() && darkline_button(ui, theme, "Don't Save", ButtonKind::Danger) {
+        if action.is_none() && action_button(ui, theme, "Don't Save", ButtonKind::Danger) {
             action = Some(UnsavedChangesAction::DontSave);
         }
-        if action.is_none() && darkline_button(ui, theme, "Cancel", ButtonKind::Secondary) {
+        if action.is_none() && action_button(ui, theme, "Cancel", ButtonKind::Secondary) {
             action = Some(UnsavedChangesAction::Cancel);
         }
     });
@@ -347,7 +347,7 @@ pub fn show_alert_body(
     ui.add_space(12.0);
     let mut closed = false;
     right_aligned_row(ui, |ui| {
-        if darkline_button(ui, theme, "OK", ButtonKind::Primary) || enter_pressed(ctx, just_opened)
+        if action_button(ui, theme, "OK", ButtonKind::Primary) || enter_pressed(ctx, just_opened)
         {
             closed = true;
         }
@@ -432,10 +432,10 @@ pub fn show_confirm_delete_body(
     ui.add_space(12.0);
     let mut action = None;
     right_aligned_row(ui, |ui| {
-        if darkline_button(ui, theme, confirm_label, ButtonKind::Danger) {
+        if action_button(ui, theme, confirm_label, ButtonKind::Danger) {
             action = Some(ConfirmAction::Confirm);
         }
-        if action.is_none() && darkline_button(ui, theme, "Cancel", ButtonKind::Secondary) {
+        if action.is_none() && action_button(ui, theme, "Cancel", ButtonKind::Secondary) {
             action = Some(ConfirmAction::Cancel);
         }
     });
@@ -524,10 +524,10 @@ pub fn show_crash_recovery_body(
     ui.add_space(12.0);
     let mut action = None;
     right_aligned_row(ui, |ui| {
-        if darkline_button(ui, theme, "Recover Tabs", ButtonKind::Primary) {
+        if action_button(ui, theme, "Recover Tabs", ButtonKind::Primary) {
             action = Some(CrashRecoveryAction::RecoverTabs);
         }
-        if action.is_none() && darkline_button(ui, theme, "Discard All", ButtonKind::Danger) {
+        if action.is_none() && action_button(ui, theme, "Discard All", ButtonKind::Danger) {
             action = Some(CrashRecoveryAction::DiscardAll);
         }
     });
@@ -610,7 +610,7 @@ pub fn show_update_dialog_body(
             );
             ui.add_space(12.0);
             right_aligned_row(ui, |ui| {
-                if darkline_button(ui, theme, "Close", ButtonKind::Primary) {
+                if action_button(ui, theme, "Close", ButtonKind::Primary) {
                     action = Some(UpdateDialogAction::Close);
                 }
             });
@@ -629,15 +629,15 @@ pub fn show_update_dialog_body(
             muted_label(ui, theme, "Downloads are verified with SHA-256.");
             ui.add_space(12.0);
             right_aligned_row(ui, |ui| {
-                if darkline_button(ui, theme, "Download & Install", ButtonKind::Primary) {
+                if action_button(ui, theme, "Download & Install", ButtonKind::Primary) {
                     action = Some(UpdateDialogAction::DownloadAndInstall);
                 }
                 if action.is_none()
-                    && darkline_button(ui, theme, "View Release", ButtonKind::Secondary)
+                    && action_button(ui, theme, "View Release", ButtonKind::Secondary)
                 {
                     action = Some(UpdateDialogAction::ViewRelease);
                 }
-                if action.is_none() && darkline_button(ui, theme, "Later", ButtonKind::Secondary) {
+                if action.is_none() && action_button(ui, theme, "Later", ButtonKind::Secondary) {
                     action = Some(UpdateDialogAction::Close);
                 }
             });
@@ -652,7 +652,7 @@ pub fn show_update_dialog_body(
             error_label(ui, theme, message);
             ui.add_space(12.0);
             right_aligned_row(ui, |ui| {
-                if darkline_button(ui, theme, "Close", ButtonKind::Primary) {
+                if action_button(ui, theme, "Close", ButtonKind::Primary) {
                     action = Some(UpdateDialogAction::Close);
                 }
             });
@@ -687,7 +687,7 @@ pub struct ShortcutGroup<'a> {
     pub items: &'a [(&'a str, &'a str)],
 }
 
-/// Render the canonical Darkline grouped shortcut table (`muted_label` section header,
+/// Render the canonical grouped shortcut table (`muted_label` section header,
 /// `12pt text_primary` action name left, `11pt monospace text_secondary` key chord right).
 pub fn show_shortcuts_reference_list(
     ui: &mut Ui,
@@ -741,7 +741,7 @@ pub fn show_shortcuts_dialog_body(
     ui.add_space(12.0);
     let mut closed = false;
     right_aligned_row(ui, |ui| {
-        if darkline_button(ui, theme, "Close", ButtonKind::Primary)
+        if action_button(ui, theme, "Close", ButtonKind::Primary)
             || enter_pressed(ctx, just_opened)
         {
             closed = true;
@@ -778,7 +778,7 @@ pub struct AboutInfo<'a> {
     pub details: &'a [(&'a str, &'a str)],
 }
 
-/// Body for a Darkline "About" dialog (`width = WIDTH_ABOUT = 360`).
+/// Body for a standard "About" dialog (`width = WIDTH_ABOUT = 360`).
 /// Returns `true` when closed.
 pub fn show_about_body(
     ui: &mut Ui,
@@ -838,7 +838,7 @@ pub fn show_about_body(
     ui.add_space(12.0);
     let mut closed = false;
     right_aligned_row(ui, |ui| {
-        if darkline_button(ui, theme, "Close", ButtonKind::Primary)
+        if action_button(ui, theme, "Close", ButtonKind::Primary)
             || enter_pressed(ctx, just_opened)
         {
             closed = true;

@@ -1,4 +1,4 @@
-//! Integration tests for Darkline standard modal dialogs and keyboard invariants.
+//! Integration tests for standard Wooly modal dialogs and keyboard invariants.
 
 use egui::Key;
 use egui_kittest::kittest::Queryable;
@@ -276,7 +276,7 @@ fn shortcuts_and_about_modals_render_and_close() {
                 let info = AboutInfo {
                     app_name: "Wooly Docs",
                     version: "0.1.0",
-                    tagline: "Darkline native rich-text document editor.",
+                    tagline: "Native rich-text document editor in the Wooly Suite.",
                     description: "Fast, distraction-free writing.",
                     details: &[("Engine", "Rust · egui · wgpu")],
                 };

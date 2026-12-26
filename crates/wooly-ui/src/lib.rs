@@ -1,4 +1,4 @@
-//! Darkline design system primitives, shared chrome, and standard modal dialogs for the Wooly app suite.
+//! Wooly Design System primitives (flat, neutral-monochrome, hairline-bordered UI), shared chrome, and standard modal dialogs.
 
 pub mod chrome;
 pub mod fonts;

@@ -1,4 +1,4 @@
-//! Generic icon atlas trait and built-in monochrome Darkline suite chrome icons.
+//! Generic icon atlas trait and built-in monochrome Wooly suite chrome icons.
 
 use crate::fonts::decode_png_rgba;
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};

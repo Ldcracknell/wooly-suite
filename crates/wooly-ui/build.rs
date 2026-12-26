@@ -1,4 +1,4 @@
-//! Rasterize shared monochrome Darkline suite icons (Lucide, ISC) to 48×48 white PNGs.
+//! Rasterize shared monochrome Wooly suite icons (Lucide, ISC) to 48×48 white PNGs.
 
 use resvg::{tiny_skia, usvg};
 use std::env;

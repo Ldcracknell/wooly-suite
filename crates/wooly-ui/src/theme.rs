@@ -1,4 +1,4 @@
-//! Darkline OLED-dark and crisp light palettes plus egui style application.
+//! Flat, neutral-monochrome OLED-dark and crisp light palettes plus egui style application.
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
 use wooly_settings::ColorTheme;
@@ -11,7 +11,7 @@ const fn rgb(hex: u32) -> Color32 {
     )
 }
 
-/// Semantic colors for one Darkline appearance (OLED dark or crisp light).
+/// Semantic colors for one Wooly UI appearance (OLED dark or crisp light).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThemeColors {
     pub bg_base: Color32,
@@ -152,7 +152,7 @@ pub fn resolve_theme(ctx: &egui::Context, pref: ColorTheme) -> ThemeColors {
     }
 }
 
-/// Apply Darkline visuals: 6px widgets, 10px windows, 1px hairlines, no heavy shadows.
+/// Apply flat, hairline-bordered Wooly UI visuals: 6px widgets, 10px windows, 1px hairlines, no shadows.
 pub fn apply_theme(ctx: &egui::Context, theme: &ThemeColors) {
     let mut visuals = if theme.dark {
         egui::Visuals::dark()
@@ -210,7 +210,7 @@ pub fn apply_theme(ctx: &egui::Context, theme: &ThemeColors) {
     visuals.widgets.open.corner_radius = widget_radius;
 
     // egui keeps separate dark/light style slots selected by `ctx.theme()`. Apply the
-    // Darkline style to both so fixed Light/Dark preferences and OS theme switches never
+    // Wooly UI style to both so fixed Light/Dark preferences and OS theme switches never
     // fall back to the default egui style, and align the active theme with the applied one.
     ctx.set_theme(if theme.dark {
         egui::ThemePreference::Dark

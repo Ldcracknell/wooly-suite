@@ -1,4 +1,4 @@
-//! Shared Darkline UI fonts (Adwaita Sans & Adwaita Mono) and PNG icon decoding helpers.
+//! Shared Wooly UI fonts (Adwaita Sans & Adwaita Mono) and PNG icon decoding helpers.
 
 use egui::{ColorImage, Context, FontData, FontDefinitions, FontFamily, IconData};
 

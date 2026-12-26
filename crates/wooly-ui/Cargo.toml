@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Darkline theme, fonts, icons, widgets, shell chrome, and standard modal dialogs for the Wooly app suite"
+description = "Flat, hairline-bordered UI theme, fonts, icons, widgets, shell chrome, and standard modal dialogs for the Wooly app suite"
 
 [build-dependencies]
 resvg.workspace = true
