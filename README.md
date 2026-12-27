@@ -1,5 +1,9 @@
 # wooly-suite
 
+current apps:
+([wooly-paint])(https://github.com/Ldcracknell/wooly-paint)
+([wooly-docs])(https://github.com/Ldcracknell/wooly-docs)
+
 Central design system, Human Interface Guidelines ([DESIGN.md](./DESIGN.md)), and shared Rust crates for the **Wooly** desktop application suite (`wooly-paint`, `wooly-docs`, and future `wooly-*` apps).
 
 ## Crates
