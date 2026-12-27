@@ -1,6 +1,8 @@
 //! Flat, neutral-monochrome OLED-dark and crisp light palettes plus egui style application.
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use wooly_settings::ColorTheme;
 
 const fn rgb(hex: u32) -> Color32 {
@@ -13,6 +15,7 @@ const fn rgb(hex: u32) -> Color32 {
 
 /// Semantic colors for one Wooly UI appearance (OLED dark or crisp light).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ThemeColors {
     pub bg_base: Color32,
     pub bg_surface: Color32,
@@ -26,19 +29,45 @@ pub struct ThemeColors {
     pub text_muted: Color32,
     pub canvas_well: Color32,
     pub accent: Color32,
+    pub accent_hover: Color32,
     pub focus_ring: Color32,
     pub danger: Color32,
+    pub danger_fill: Color32,
+    pub danger_hover: Color32,
+    pub icon_active_bg: Color32,
+    pub icon_active_fg: Color32,
     pub dark: bool,
 }
 
 #[derive(Clone)]
 struct FontAtlasStamp {
     pass_nr: u64,
+    dark_mode: bool,
     options: egui::epaint::TextOptions,
     pixels_per_point_bits: u32,
     definitions_ptr: usize,
+    definitions_hash: u64,
     max_fill_ratio: f32,
     epoch: u64,
+}
+
+fn hash_font_definitions(defs: &egui::FontDefinitions) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    defs.font_data.len().hash(&mut hasher);
+    for (name, data) in &defs.font_data {
+        name.hash(&mut hasher);
+        (*data.font).as_ref().len().hash(&mut hasher);
+        data.index.hash(&mut hasher);
+        data.tweak.scale.to_bits().hash(&mut hasher);
+        data.tweak.y_offset_factor.to_bits().hash(&mut hasher);
+        data.tweak.y_offset.to_bits().hash(&mut hasher);
+    }
+    defs.families.len().hash(&mut hasher);
+    for (family, names) in &defs.families {
+        family.hash(&mut hasher);
+        names.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Monotonic epoch that bumps whenever egui's font glyph atlas is reset or
@@ -48,41 +77,55 @@ struct FontAtlasStamp {
 pub fn font_atlas_epoch(ctx: &egui::Context) -> u64 {
     let id = egui::Id::unique("wooly_font_atlas_epoch");
     let pass_nr = ctx.cumulative_pass_nr();
+    let dark_mode = ctx.global_style().visuals.dark_mode;
+    let pixels_per_point_bits = ctx.pixels_per_point().to_bits();
+
     if let Some(epoch) = ctx.data(|d| {
         d.get_temp::<FontAtlasStamp>(id)
-            .filter(|stamp| stamp.pass_nr == pass_nr)
+            .filter(|stamp| {
+                stamp.pass_nr == pass_nr
+                    && stamp.dark_mode == dark_mode
+                    && stamp.pixels_per_point_bits == pixels_per_point_bits
+            })
             .map(|stamp| stamp.epoch)
     }) {
         return epoch;
     }
 
-    let (options, fill_ratio, definitions_ptr) = ctx.fonts(|fonts| {
+    let (options, fill_ratio, definitions_ptr, definitions_hash) = ctx.fonts(|fonts| {
+        let defs = fonts.definitions();
         (
             *fonts.options(),
             fonts.font_atlas_fill_ratio(),
-            fonts.definitions() as *const egui::FontDefinitions as usize,
+            defs as *const egui::FontDefinitions as usize,
+            hash_font_definitions(defs),
         )
     });
-    let pixels_per_point_bits = ctx.pixels_per_point().to_bits();
 
     ctx.data_mut(|d| {
         let stamp = d.get_temp_mut_or_insert_with(id, || FontAtlasStamp {
             pass_nr,
+            dark_mode,
             options,
             pixels_per_point_bits,
             definitions_ptr,
+            definitions_hash,
             max_fill_ratio: fill_ratio,
             epoch: 1,
         });
-        let invalidated = stamp.options != options
+        let invalidated = stamp.dark_mode != dark_mode
+            || stamp.options != options
             || stamp.pixels_per_point_bits != pixels_per_point_bits
             || stamp.definitions_ptr != definitions_ptr
+            || stamp.definitions_hash != definitions_hash
             || fill_ratio + 1e-6 < stamp.max_fill_ratio;
         if invalidated {
             stamp.epoch = stamp.epoch.wrapping_add(1);
+            stamp.dark_mode = dark_mode;
             stamp.options = options;
             stamp.pixels_per_point_bits = pixels_per_point_bits;
             stamp.definitions_ptr = definitions_ptr;
+            stamp.definitions_hash = definitions_hash;
             stamp.max_fill_ratio = fill_ratio;
         } else {
             stamp.max_fill_ratio = stamp.max_fill_ratio.max(fill_ratio);
@@ -106,12 +149,17 @@ impl ThemeColors {
             border_subtle: rgb(0x1f1f1f),
             border_strong: rgb(0x2e2e2e),
             text_primary: rgb(0xededed),
-            text_secondary: rgb(0x8f8f8f),
-            text_muted: rgb(0x5c5c5c),
+            text_secondary: rgb(0xa1a1aa),
+            text_muted: rgb(0x787880),
             canvas_well: rgb(0x0c0c0c),
             accent: rgb(0xe5e5e5),
+            accent_hover: rgb(0xffffff),
             focus_ring: rgb(0x52525b),
             danger: rgb(0xef4444),
+            danger_fill: rgb(0xdc2626),
+            danger_hover: rgb(0xb91c1c),
+            icon_active_bg: rgb(0x2a2a2a),
+            icon_active_fg: rgb(0xffffff),
             dark: true,
         }
     }
@@ -126,12 +174,17 @@ impl ThemeColors {
             border_subtle: rgb(0xe4e4e7),
             border_strong: rgb(0xd4d4d8),
             text_primary: rgb(0x18181b),
-            text_secondary: rgb(0x71717a),
-            text_muted: rgb(0xa1a1aa),
+            text_secondary: rgb(0x52525b),
+            text_muted: rgb(0x6e6e77),
             canvas_well: rgb(0xececef),
             accent: rgb(0x18181b),
+            accent_hover: rgb(0x27272a),
             focus_ring: rgb(0x52525b),
             danger: rgb(0xdc2626),
+            danger_fill: rgb(0xdc2626),
+            danger_hover: rgb(0xb91c1c),
+            icon_active_bg: rgb(0xd4d4d8),
+            icon_active_fg: rgb(0x09090b),
             dark: false,
         }
     }
@@ -249,6 +302,58 @@ pub fn apply_theme(ctx: &egui::Context, theme: &ThemeColors) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn relative_luminance(c: Color32) -> f64 {
+        fn channel(v: u8) -> f64 {
+            let s = f64::from(v) / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    }
+
+    fn contrast_ratio(a: Color32, b: Color32) -> f64 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn theme_tokens_meet_contrast_targets() {
+        let dark = ThemeColors::DARK;
+        assert!(contrast_ratio(dark.text_secondary, dark.bg_surface) >= 7.0);
+        assert!(contrast_ratio(dark.text_muted, dark.bg_surface) >= 4.3);
+        assert!(contrast_ratio(dark.danger, dark.bg_surface) >= 5.0);
+        assert!(contrast_ratio(Color32::WHITE, dark.danger_fill) >= 4.5);
+
+        let light = ThemeColors::LIGHT;
+        assert!(contrast_ratio(light.text_secondary, light.bg_surface) >= 7.0);
+        assert!(contrast_ratio(light.text_muted, light.bg_surface) >= 4.5);
+        assert!(contrast_ratio(light.danger, light.bg_surface) >= 4.5);
+        assert!(contrast_ratio(Color32::WHITE, light.danger_fill) >= 4.5);
+    }
+
+    #[test]
+    fn font_atlas_epoch_bumps_on_same_frame_theme_switch() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, &ThemeColors::DARK);
+        let mut epoch_dark = 0;
+        let mut epoch_light_same_pass = 0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            epoch_dark = font_atlas_epoch(ui.ctx());
+            apply_theme(ui.ctx(), &ThemeColors::LIGHT);
+            epoch_light_same_pass = font_atlas_epoch(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert_ne!(
+            epoch_dark, epoch_light_same_pass,
+            "same-frame Dark->Light theme switch must bump font_atlas_epoch immediately"
+        );
+    }
 
     #[test]
     fn apply_theme_styles_both_dark_and_light_slots() {

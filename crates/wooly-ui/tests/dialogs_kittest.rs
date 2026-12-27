@@ -1,15 +1,23 @@
-//! Integration tests for standard Wooly modal dialogs and keyboard invariants.
+//! Integration tests for standard Wooly modal dialogs, widgets, chrome, and keyboard invariants.
 
 use egui::Key;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use std::path::Path;
+use wooly_ui::chrome::{
+    show_tab_strip, TabStripAction, TabStripEntry, TabStripIcons, TOP_BAR_HEIGHT,
+};
+use wooly_ui::icons::CoreIconAtlas;
 use wooly_ui::modal::{
     show_about_modal, show_alert_modal, show_confirm_delete_modal, show_crash_recovery_modal,
-    show_overwrite_confirm_modal, show_shortcuts_dialog_modal, show_unsaved_changes_modal,
-    show_update_dialog_modal, AboutInfo, ConfirmAction, CrashRecoveryAction, CrashRecoveryItem,
-    ShortcutGroup, UnsavedChangesAction, UnsavedChangesPrompt, UpdateDialogAction,
-    UpdateDialogSummary, UpdateDialogView,
+    show_modal_window, show_overwrite_confirm_modal, show_shortcuts_dialog_modal,
+    show_unsaved_changes_modal, show_update_dialog_modal, AboutInfo, ConfirmAction,
+    CrashRecoveryAction, CrashRecoveryItem, ModalConfig, ModalWindowResult, ShortcutGroup,
+    UnsavedChangesAction, UnsavedChangesPrompt, UpdateDialogAction, UpdateDialogSummary,
+    UpdateDialogView, WIDTH_ALERT,
+};
+use wooly_ui::widgets::{
+    action_button_response, panel_frame, segmented_control, ButtonKind,
 };
 use wooly_ui::{apply_theme, ThemeColors};
 
@@ -135,7 +143,7 @@ fn alert_ignores_enter_on_opening_frame_then_accepts_enter() {
 }
 
 #[test]
-fn overwrite_and_confirm_delete_dialogs_work() {
+fn overwrite_ignores_enter_and_confirm_delete_dialogs_work() {
     let mut harness = Harness::builder()
         .with_size([800.0, 600.0])
         .with_accessibility_check(false)
@@ -153,6 +161,11 @@ fn overwrite_and_confirm_delete_dialogs_work() {
             None,
         );
     harness.step();
+    // Enter MUST NOT auto-confirm destructive Replace.
+    harness.key_press(Key::Enter);
+    harness.step();
+    assert_eq!(*harness.state(), None);
+
     let cancel_rect = harness.get_by_label("Cancel").rect();
     let replace_rect = harness.get_by_label("Replace").rect();
     assert!(cancel_rect.right() <= replace_rect.left());
@@ -189,7 +202,7 @@ fn overwrite_and_confirm_delete_dialogs_work() {
 }
 
 #[test]
-fn update_dialog_blocks_escape_while_checking_and_handles_available() {
+fn update_dialog_blocks_escape_handles_available_manual_and_up_to_date_enter() {
     let mut checking = Harness::builder()
         .with_size([800.0, 600.0])
         .with_accessibility_check(false)
@@ -235,6 +248,341 @@ fn update_dialog_blocks_escape_while_checking_and_handles_available() {
     avail.get_by_label("Download & Install").click();
     avail.step();
     assert_eq!(*avail.state(), Some(UpdateDialogAction::DownloadAndInstall));
+
+    // ManualAvailable renders [Later] [View Release] and returns ViewRelease on click.
+    let mut manual = Harness::builder()
+        .with_size([800.0, 600.0])
+        .with_accessibility_check(false)
+        .with_context_setup(setup_dark_ctx)
+        .build_ui_state(
+            |ui, state: &mut Option<UpdateDialogAction>| {
+                let view = UpdateDialogView::ManualAvailable(UpdateDialogSummary {
+                    version: "3.0.0",
+                    tag_name: "v3.0.0",
+                    release_page_url: "https://github.com/Ldcracknell/wooly-paint/releases/v3.0.0",
+                });
+                if let Some(a) = show_update_dialog_modal(ui.ctx(), &ThemeColors::DARK, view) {
+                    *state = Some(a);
+                }
+            },
+            None,
+        );
+    manual.step();
+    let m_later = manual.get_by_label("Later").rect();
+    let m_view = manual.get_by_label("View Release").rect();
+    assert!(m_later.right() <= m_view.left());
+    manual.get_by_label("View Release").click();
+    manual.step();
+    assert_eq!(*manual.state(), Some(UpdateDialogAction::ViewRelease));
+
+    // UpToDate ignores Enter on opening frame, then closes on Enter next frame.
+    #[derive(Default)]
+    struct UpToDateState {
+        open: bool,
+        action: Option<UpdateDialogAction>,
+    }
+    let mut up_to_date = Harness::builder()
+        .with_size([800.0, 600.0])
+        .with_accessibility_check(false)
+        .with_context_setup(setup_dark_ctx)
+        .build_ui_state(
+            |ui, state: &mut UpToDateState| {
+                if state.open && state.action.is_none() {
+                    state.action = show_update_dialog_modal(
+                        ui.ctx(),
+                        &ThemeColors::DARK,
+                        UpdateDialogView::UpToDate {
+                            current_version: "0.3.0",
+                        },
+                    );
+                }
+            },
+            UpToDateState::default(),
+        );
+    up_to_date.state_mut().open = true;
+    up_to_date.key_press(Key::Enter);
+    up_to_date.step();
+    assert_eq!(up_to_date.state().action, None);
+
+    up_to_date.key_press(Key::Enter);
+    up_to_date.step();
+    assert_eq!(up_to_date.state().action, Some(UpdateDialogAction::Close));
+}
+
+#[test]
+fn modal_escape_does_not_dismiss_when_combobox_popup_is_open() {
+    struct ComboModalState {
+        choice: &'static str,
+        escaped: bool,
+    }
+    let mut harness = Harness::builder()
+        .with_size([800.0, 600.0])
+        .with_accessibility_check(false)
+        .with_context_setup(setup_dark_ctx)
+        .build_ui_state(
+            |ui, state: &mut ComboModalState| {
+                if state.escaped {
+                    return;
+                }
+                let res = show_modal_window(
+                    ui.ctx(),
+                    &ThemeColors::DARK,
+                    ModalConfig::blocking("Export Options", WIDTH_ALERT),
+                    |ui, _| {
+                        egui::ComboBox::from_label("Format")
+                            .selected_text(state.choice)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut state.choice, "PNG", "PNG");
+                                ui.selectable_value(&mut state.choice, "ORA", "ORA");
+                            });
+                    },
+                );
+                if matches!(res, ModalWindowResult::Escaped) {
+                    state.escaped = true;
+                }
+            },
+            ComboModalState {
+                choice: "PNG",
+                escaped: false,
+            },
+        );
+    harness.step();
+
+    // Open the ComboBox popup.
+    harness.get_by_label("Format").click();
+    harness.step();
+    harness.step();
+    assert!(
+        egui::Popup::is_any_open(&harness.ctx),
+        "ComboBox popup should be open"
+    );
+    assert!(harness.query_by_label("ORA").is_some());
+
+    // First Escape closes the ComboBox popup, NOT the modal.
+    harness.key_press(Key::Escape);
+    harness.step();
+    assert!(
+        !harness.state().escaped,
+        "Escape while ComboBox popup is open must not dismiss the modal"
+    );
+    assert!(
+        !egui::Popup::is_any_open(&harness.ctx),
+        "Escape should close the ComboBox popup"
+    );
+
+    // Second Escape (now with no popup open) dismisses the modal.
+    harness.key_press(Key::Escape);
+    harness.step();
+    assert!(
+        harness.state().escaped,
+        "Escape with no popup open should dismiss the modal"
+    );
+}
+
+#[test]
+fn action_button_response_hover_focus_and_click() {
+    #[derive(Default)]
+    struct BtnState {
+        hovered: bool,
+        focused: bool,
+        clicks: usize,
+        id: Option<egui::Id>,
+    }
+    let mut harness = Harness::builder()
+        .with_size([400.0, 200.0])
+        .with_accessibility_check(false)
+        .with_context_setup(setup_dark_ctx)
+        .build_ui_state(
+            |ui, state: &mut BtnState| {
+                let resp = action_button_response(ui, &ThemeColors::DARK, "Apply", ButtonKind::Primary);
+                state.id = Some(resp.id);
+                state.hovered = resp.hovered();
+                state.focused = resp.has_focus();
+                if resp.clicked() {
+                    state.clicks += 1;
+                }
+            },
+            BtnState::default(),
+        );
+    harness.step();
+
+    harness.get_by_label("Apply").hover();
+    harness.step();
+    assert!(harness.state().hovered);
+
+    let id = harness.state().id.expect("button id");
+    harness.ctx.memory_mut(|m| m.request_focus(id));
+    harness.step();
+    assert!(harness.state().focused);
+
+    harness.get_by_label("Apply").click();
+    harness.step();
+    assert_eq!(harness.state().clicks, 1);
+}
+
+#[test]
+fn segmented_control_supports_keyboard_arrow_navigation() {
+    let mut harness = Harness::builder()
+        .with_size([400.0, 120.0])
+        .with_accessibility_check(false)
+        .with_context_setup(setup_dark_ctx)
+        .build_ui_state(
+            |ui, selected: &mut usize| {
+                let _ = segmented_control(ui, &ThemeColors::DARK, &["System", "Dark", "Light"], selected);
+            },
+            0usize,
+        );
+    harness.step();
+    harness.get_by_label("System").focus();
+    harness.step();
+
+    harness.key_press(Key::ArrowRight);
+    harness.step();
+    assert_eq!(*harness.state(), 1);
+
+    harness.key_press(Key::ArrowRight);
+    harness.step();
+    assert_eq!(*harness.state(), 2);
+
+    harness.key_press(Key::ArrowLeft);
+    harness.step();
+    assert_eq!(*harness.state(), 1);
+}
+
+#[test]
+fn show_tab_strip_handles_actions_context_menu_and_narrow_viewport() {
+    struct StripState {
+        atlas: CoreIconAtlas,
+        actions: Vec<TabStripAction<u64>>,
+    }
+    let mut harness = Harness::builder()
+        .with_size([800.0, 200.0])
+        .with_accessibility_check(false)
+        .with_context_setup(setup_dark_ctx)
+        .build_ui_state(
+            |ui, state: &mut StripState| {
+                egui::Panel::top("test_strip")
+                    .exact_size(TOP_BAR_HEIGHT)
+                    .frame(panel_frame(&ThemeColors::DARK, egui::Margin::symmetric(8, 5)))
+                    .show(ui, |ui| {
+                        let entries = [
+                            TabStripEntry {
+                                id: 1,
+                                title: "First.ora",
+                                active: true,
+                                modified: true,
+                            },
+                            TabStripEntry {
+                                id: 2,
+                                title: "Second.ora",
+                                active: false,
+                                modified: false,
+                            },
+                        ];
+                        show_tab_strip(
+                            ui,
+                            &mut state.atlas,
+                            TabStripIcons::CORE,
+                            &ThemeColors::DARK,
+                            &entries,
+                            |id| format!("Tab {id}"),
+                            |ui| {
+                                let _ = ui.button("Demo Item");
+                            },
+                            &mut state.actions,
+                        );
+                    });
+            },
+            StripState {
+                atlas: CoreIconAtlas::new(),
+                actions: Vec::new(),
+            },
+        );
+    harness.step();
+
+    // Select second tab.
+    harness.get_by_label("Second.ora").click();
+    harness.step();
+    assert!(harness.state().actions.contains(&TabStripAction::Select(2)));
+
+    // Right-click first tab -> context menu -> Duplicate Tab.
+    harness.state_mut().actions.clear();
+    let first_rect = harness.get_by_label("First.ora").rect();
+    let first_click = egui::pos2(first_rect.left() + 24.0, first_rect.center().y);
+    harness.input_mut().events.push(egui::Event::PointerMoved(first_click));
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: first_click,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: first_click,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness.step();
+    harness.get_by_label("Duplicate Tab").click();
+    harness.step();
+    assert!(harness.state().actions.contains(&TabStripAction::Duplicate(1)));
+
+    // Click New tab button.
+    harness.state_mut().actions.clear();
+    harness.get_by_label("New tab").click();
+    harness.step();
+    assert!(harness.state().actions.contains(&TabStripAction::NewTab));
+
+    // Narrow viewport must keep window Close control on-screen.
+    let mut narrow = Harness::builder()
+        .with_size([220.0, 120.0])
+        .with_accessibility_check(false)
+        .with_context_setup(setup_dark_ctx)
+        .build_ui_state(
+            |ui, state: &mut StripState| {
+                egui::Panel::top("narrow_strip")
+                    .exact_size(TOP_BAR_HEIGHT)
+                    .frame(panel_frame(&ThemeColors::DARK, egui::Margin::symmetric(8, 5)))
+                    .show(ui, |ui| {
+                        let entries = [
+                            TabStripEntry {
+                                id: 1,
+                                title: "LongTabOne.ora",
+                                active: true,
+                                modified: false,
+                            },
+                            TabStripEntry {
+                                id: 2,
+                                title: "LongTabTwo.ora",
+                                active: false,
+                                modified: false,
+                            },
+                        ];
+                        show_tab_strip(
+                            ui,
+                            &mut state.atlas,
+                            TabStripIcons::CORE,
+                            &ThemeColors::DARK,
+                            &entries,
+                            |_| String::new(),
+                            |_| {},
+                            &mut state.actions,
+                        );
+                    });
+            },
+            StripState {
+                atlas: CoreIconAtlas::new(),
+                actions: Vec::new(),
+            },
+        );
+    narrow.step();
+    let close_rect = narrow.get_by_label("Close").rect();
+    assert!(
+        close_rect.right() <= 220.0,
+        "window Close control pushed off-screen on narrow viewport: {close_rect:?}"
+    );
 }
 
 #[test]
@@ -275,7 +623,7 @@ fn shortcuts_and_about_modals_render_and_close() {
             |ui, closed: &mut bool| {
                 let info = AboutInfo {
                     app_name: "Wooly Docs",
-                    version: "0.1.0",
+                    version: "0.3.0",
                     tagline: "Native rich-text document editor in the Wooly Suite.",
                     description: "Fast, distraction-free writing.",
                     details: &[("Engine", "Rust · egui · wgpu")],

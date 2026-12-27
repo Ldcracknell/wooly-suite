@@ -6,7 +6,7 @@ Central design system, Human Interface Guidelines ([DESIGN.md](./DESIGN.md)), an
 
 | Crate | Purpose |
 |---|---|
-| [`wooly-ui`](./crates/wooly-ui) | Flat, neutral-monochrome, hairline-bordered OLED-dark & crisp-light theme, embedded Adwaita Sans/Mono fonts, core Lucide icons, widgets, CSD shell chrome, menus, and canonical modal dialogs (`Unsaved changes`, `Crash recovery`, `Replace existing file?`, `Alert`, `Confirm delete`, `Updates`, `Shortcuts`, `About`). |
+| [`wooly-ui`](./crates/wooly-ui) | Flat, neutral-monochrome, hairline-bordered OLED-dark & crisp-light theme (WCAG AA tokens), embedded Adwaita Sans/Mono fonts, core Lucide icons, accessible widgets (`action_button_response`, `toolbar_action_button_response`, `tab_pill_item`, keyboard-navigable `slider` & `segmented_control`), CSD shell chrome (`show_tab_strip`, `ToastState`), menus, and canonical modal dialogs (`Unsaved changes`, `Crash recovery`, `Replace existing file?`, `Alert`, `Confirm delete`, `Updates` including manual-download fallback, `Shortcuts`, `About`). |
 | [`wooly-settings`](./crates/wooly-settings) | `ColorTheme`, platform config paths, atomic file writes with fsync, background coalescing `SettingsWriter` / `GlobalSettingsWriter` with `atexit` flush, and recent-file / sidebar-width helpers. |
 | [`wooly-updater`](./crates/wooly-updater) | Parameterized GitHub Releases self-updater (Linux Arch x86_64 `.tar.gz` & Windows x86_64 `.zip`) with mandatory SHA-256 verification, safe extraction, relaunch helpers, and `https://`-only browser launcher. |
 
@@ -16,9 +16,9 @@ Pin a tagged release in your app's `Cargo.toml`:
 
 ```toml
 [dependencies]
-wooly-settings = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.2.0" }
-wooly-ui = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.2.0" }
-wooly-updater = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.2.0" }
+wooly-settings = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.3.0" }
+wooly-ui = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.3.0" }
+wooly-updater = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.3.0" }
 ```
 
 ### Local Cross-Repo Iteration
@@ -34,7 +34,7 @@ wooly-updater = { path = "../wooly-suite/crates/wooly-updater" }
 
 ## Component & Modal Gallery
 
-Preview every shared Wooly UI widget, theme toggle, and standard modal dialog in isolation:
+Preview every shared Wooly UI widget, theme toggle, tab strip, toast, and standard modal dialog in isolation:
 
 ```bash
 cargo run -p wooly-ui --example gallery

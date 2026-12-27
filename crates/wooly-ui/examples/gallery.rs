@@ -2,11 +2,11 @@
 
 use eframe::egui;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use wooly_ui::chrome::{
     appearance_menu, default_viewport_builder, handle_csd_resize, menu_item, paint_csd_border,
-    paint_floating_toast, recent_files_menu, titlebar_drag_spacer, toast_alpha,
-    window_controls_row, window_controls_width, RecentFilesAction, TOP_BAR_HEIGHT,
+    recent_files_menu, show_tab_strip, RecentFilesAction, TabStripAction, TabStripEntry,
+    TabStripIcons, ToastState, TOP_BAR_HEIGHT,
 };
 use wooly_ui::icons::{CoreIcon, CoreIconAtlas};
 use wooly_ui::modal::{
@@ -16,9 +16,9 @@ use wooly_ui::modal::{
     UpdateDialogSummary, UpdateDialogView,
 };
 use wooly_ui::widgets::{
-    action_button, hairline_frame, icon_button, icon_button_compact, panel_frame, section_label,
-    segmented_control, segmented_control_full_width, slider, subtle_divider, tab_pill,
-    toolbar_action_button, workspace_card_frame, ButtonKind,
+    action_button, hairline_frame, icon_button_compact, panel_frame, section_label,
+    segmented_control, segmented_control_full_width, slider, subtle_divider, toolbar_action_button,
+    workspace_card_frame, ButtonKind,
 };
 use wooly_ui::{apply_theme, resolve_theme, ColorTheme, ThemeColors};
 
@@ -31,10 +31,17 @@ enum ActiveModal {
     Overwrite,
     ConfirmDelete,
     UpdateAvailable,
+    UpdateManual,
     UpdateUpToDate,
-    UpdateChecking,
+    UpdateChecking(Instant),
     Shortcuts,
     About,
+}
+
+struct DemoTab {
+    id: u64,
+    title: String,
+    modified: bool,
 }
 
 struct GalleryApp {
@@ -45,9 +52,11 @@ struct GalleryApp {
     seg_a: usize,
     seg_b: usize,
     slider_val: i32,
-    active_tab: usize,
+    tabs: Vec<DemoTab>,
+    next_tab_id: u64,
+    active_tab_id: u64,
     active_modal: Option<ActiveModal>,
-    toast: Option<(String, Instant)>,
+    toast: ToastState,
     recent: Vec<PathBuf>,
     last_canvas_rect: egui::Rect,
 }
@@ -65,11 +74,25 @@ impl GalleryApp {
             seg_a: 0,
             seg_b: 1,
             slider_val: 64,
-            active_tab: 0,
+            tabs: vec![
+                DemoTab {
+                    id: 1,
+                    title: "gallery.wooly".to_owned(),
+                    modified: true,
+                },
+                DemoTab {
+                    id: 2,
+                    title: "Untitled".to_owned(),
+                    modified: false,
+                },
+            ],
+            next_tab_id: 3,
+            active_tab_id: 1,
             active_modal: None,
-            toast: None,
+            toast: ToastState::new(),
             recent: vec![
                 PathBuf::from("/home/user/art/concept.ora"),
+                PathBuf::from("/home/user/backup/concept.ora"),
                 PathBuf::from("/home/user/notes/spec.wdoc"),
             ],
             last_canvas_rect: egui::Rect::NOTHING,
@@ -77,7 +100,7 @@ impl GalleryApp {
     }
 
     fn show_toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now()));
+        self.toast.show(msg);
     }
 
     fn sync_theme(&mut self, ctx: &egui::Context) {
@@ -86,6 +109,80 @@ impl GalleryApp {
             self.theme = next;
             apply_theme(ctx, &self.theme);
             self.theme_applied = true;
+        }
+    }
+
+    fn handle_tab_actions(&mut self, ctx: &egui::Context, actions: Vec<TabStripAction<u64>>) {
+        for action in actions {
+            match action {
+                TabStripAction::Select(id) => {
+                    self.active_tab_id = id;
+                }
+                TabStripAction::Close(id) => {
+                    if let Some(pos) = self.tabs.iter().position(|t| t.id == id) {
+                        let name = self.tabs[pos].title.clone();
+                        if self.tabs.len() > 1 {
+                            self.tabs.remove(pos);
+                            if self.active_tab_id == id {
+                                let next_pos = pos.min(self.tabs.len() - 1);
+                                self.active_tab_id = self.tabs[next_pos].id;
+                            }
+                        }
+                        self.show_toast(format!("Close clicked on {name}"));
+                    }
+                }
+                TabStripAction::CloseOthers(id) => {
+                    self.tabs.retain(|t| t.id == id);
+                    self.active_tab_id = id;
+                    self.show_toast("Closed other tabs");
+                }
+                TabStripAction::CloseTabsToRight(id) => {
+                    if let Some(pos) = self.tabs.iter().position(|t| t.id == id) {
+                        self.tabs.truncate(pos + 1);
+                        if !self.tabs.iter().any(|t| t.id == self.active_tab_id) {
+                            self.active_tab_id = id;
+                        }
+                        self.show_toast("Closed tabs to the right");
+                    }
+                }
+                TabStripAction::Duplicate(id) => {
+                    if let Some(src) = self.tabs.iter().find(|t| t.id == id) {
+                        let new_id = self.next_tab_id;
+                        self.next_tab_id += 1;
+                        let title = format!("{} (copy)", src.title);
+                        self.tabs.push(DemoTab {
+                            id: new_id,
+                            title,
+                            modified: src.modified,
+                        });
+                        self.active_tab_id = new_id;
+                    }
+                }
+                TabStripAction::Reorder { from, to } => {
+                    if let (Some(from_idx), Some(to_idx)) = (
+                        self.tabs.iter().position(|t| t.id == from),
+                        self.tabs.iter().position(|t| t.id == to),
+                    ) {
+                        let moved = self.tabs.remove(from_idx);
+                        self.tabs.insert(to_idx, moved);
+                    }
+                }
+                TabStripAction::NewTab => {
+                    let id = self.next_tab_id;
+                    self.next_tab_id += 1;
+                    self.tabs.push(DemoTab {
+                        id,
+                        title: format!("Untitled {id}"),
+                        modified: false,
+                    });
+                    self.active_tab_id = id;
+                    self.show_toast("New tab");
+                }
+                TabStripAction::Quit => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -109,83 +206,84 @@ impl eframe::App for GalleryApp {
             primary_pressed,
         );
 
+        let mut tab_actions = Vec::new();
+        let mut menu_toast: Option<String> = None;
+        let mut clear_recent = false;
+        let mut next_theme: Option<ColorTheme> = None;
+        let mut quit_requested = false;
+
         egui::Panel::top("gallery_top_bar")
             .exact_size(TOP_BAR_HEIGHT)
             .frame(panel_frame(&theme, egui::Margin::symmetric(8, 5)))
             .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let menu_btn = icon_button(
-                        ui,
-                        &mut self.atlas,
-                        &theme,
-                        CoreIcon::Menu,
-                        false,
-                        "Menu",
-                    );
-                    egui::Popup::menu(&menu_btn).show(|ui| {
-                        ui.set_min_width(220.0);
+                let entries: Vec<TabStripEntry<'_, u64>> = self
+                    .tabs
+                    .iter()
+                    .map(|t| TabStripEntry {
+                        id: t.id,
+                        title: &t.title,
+                        active: t.id == self.active_tab_id,
+                        modified: t.modified,
+                    })
+                    .collect();
+                let recent = &self.recent;
+                let color_theme = self.color_theme;
+                let tabs_ref = &self.tabs;
+                show_tab_strip(
+                    ui,
+                    &mut self.atlas,
+                    TabStripIcons::CORE,
+                    &theme,
+                    &entries,
+                    |id| {
+                        tabs_ref
+                            .iter()
+                            .find(|t| t.id == id)
+                            .map(|t| t.title.clone())
+                            .unwrap_or_default()
+                    },
+                    |ui| {
                         ui.menu_button("File", |ui| {
                             if menu_item(ui, "New", "Ctrl+N") {
-                                self.show_toast("File → New");
+                                menu_toast = Some("File → New".to_owned());
                             }
-                            if let Some(act) = recent_files_menu(ui, &self.recent) {
+                            if let Some(act) = recent_files_menu(ui, recent) {
                                 match act {
                                     RecentFilesAction::Open(p) => {
-                                        self.show_toast(format!("Open {}", p.display()));
+                                        menu_toast = Some(format!("Open {}", p.display()));
                                     }
-                                    RecentFilesAction::ClearRecent => self.recent.clear(),
+                                    RecentFilesAction::ClearRecent => clear_recent = true,
                                 }
                             }
                             ui.separator();
                             if menu_item(ui, "Quit", "Ctrl+Q") {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                quit_requested = true;
                             }
                         });
                         ui.menu_button("Settings", |ui| {
-                            if let Some(next) = appearance_menu(ui, self.color_theme) {
-                                self.color_theme = next;
-                                self.theme_applied = false;
+                            if let Some(picked) = appearance_menu(ui, color_theme) {
+                                next_theme = Some(picked);
                             }
                         });
-                    });
-
-                    for (i, (name, modified)) in [("gallery.wooly", true), ("Untitled", false)]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let (resp, closed) = tab_pill(
-                            ui,
-                            &mut self.atlas,
-                            CoreIcon::File,
-                            CoreIcon::Close,
-                            &theme,
-                            name,
-                            name,
-                            self.active_tab == i,
-                            modified,
-                        );
-                        if resp.clicked() {
-                            self.active_tab = i;
-                        }
-                        if closed {
-                            self.show_toast(format!("Close clicked on {name}"));
-                        }
-                    }
-
-                    if icon_button(ui, &mut self.atlas, &theme, CoreIcon::Plus, false, "New tab")
-                        .clicked()
-                    {
-                        self.show_toast("New tab");
-                    }
-
-                    let spacer_w = (ui.available_width() - window_controls_width() - 8.0).max(8.0);
-                    titlebar_drag_spacer(ui, spacer_w, maximized);
-
-                    if window_controls_row(ui, &theme, maximized) {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
+                    },
+                    &mut tab_actions,
+                );
             });
+
+        if let Some(msg) = menu_toast {
+            self.show_toast(msg);
+        }
+        if clear_recent {
+            self.recent.clear();
+        }
+        if let Some(picked) = next_theme {
+            self.color_theme = picked;
+            self.theme_applied = false;
+        }
+        if quit_requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.handle_tab_actions(&ctx, tab_actions);
 
         egui::CentralPanel::default()
             .frame(panel_frame(&theme, egui::Margin::same(8)))
@@ -255,7 +353,7 @@ impl eframe::App for GalleryApp {
                                     section_label(ui, &theme, "CONTROLS & CORE ICONS");
                                     ui.add_space(6.0);
                                     ui.horizontal(|ui| {
-                                        for (i, icon) in CoreIcon::ALL.into_iter().enumerate() {
+                                        for (i, icon) in CoreIcon::ALL.iter().copied().enumerate() {
                                             let _ = icon_button_compact(
                                                 ui,
                                                 &mut self.atlas,
@@ -306,8 +404,12 @@ impl eframe::App for GalleryApp {
                                             ("Overwrite Confirm", ActiveModal::Overwrite),
                                             ("Confirm Delete", ActiveModal::ConfirmDelete),
                                             ("Update Available", ActiveModal::UpdateAvailable),
+                                            ("Update Manual", ActiveModal::UpdateManual),
                                             ("Update Up-to-date", ActiveModal::UpdateUpToDate),
-                                            ("Update Checking", ActiveModal::UpdateChecking),
+                                            (
+                                                "Update Checking",
+                                                ActiveModal::UpdateChecking(Instant::now()),
+                                            ),
                                             ("Shortcuts", ActiveModal::Shortcuts),
                                             ("About", ActiveModal::About),
                                         ] {
@@ -370,7 +472,9 @@ impl eframe::App for GalleryApp {
                             path: None,
                         },
                     ];
-                    if let Some(act) = show_crash_recovery_modal(&ctx, &theme, "Wooly Gallery", &items) {
+                    if let Some(act) =
+                        show_crash_recovery_modal(&ctx, &theme, "Wooly Gallery", &items)
+                    {
                         self.show_toast(format!("CrashRecovery → {act:?}"));
                         self.active_modal = None;
                     }
@@ -418,6 +522,17 @@ impl eframe::App for GalleryApp {
                         self.active_modal = None;
                     }
                 }
+                ActiveModal::UpdateManual => {
+                    let view = UpdateDialogView::ManualAvailable(UpdateDialogSummary {
+                        version: "2.5.0",
+                        tag_name: "v2.5.0",
+                        release_page_url: "https://github.com/Ldcracknell/wooly-suite/releases",
+                    });
+                    if let Some(act) = show_update_dialog_modal(&ctx, &theme, view) {
+                        self.show_toast(format!("ManualUpdate → {act:?}"));
+                        self.active_modal = None;
+                    }
+                }
                 ActiveModal::UpdateUpToDate => {
                     let view = UpdateDialogView::UpToDate {
                         current_version: env!("CARGO_PKG_VERSION"),
@@ -427,8 +542,16 @@ impl eframe::App for GalleryApp {
                         self.active_modal = None;
                     }
                 }
-                ActiveModal::UpdateChecking => {
-                    let _ = show_update_dialog_modal(&ctx, &theme, UpdateDialogView::Checking);
+                ActiveModal::UpdateChecking(started_at) => {
+                    const DEMO_CHECK_DURATION: Duration = Duration::from_millis(1200);
+                    let elapsed = started_at.elapsed();
+                    if elapsed >= DEMO_CHECK_DURATION {
+                        self.active_modal = Some(ActiveModal::UpdateAvailable);
+                        self.show_toast("Simulated update check complete — showing Update Available");
+                    } else {
+                        let _ = show_update_dialog_modal(&ctx, &theme, UpdateDialogView::Checking);
+                        ctx.request_repaint_after(DEMO_CHECK_DURATION.saturating_sub(elapsed));
+                    }
                 }
                 ActiveModal::Shortcuts => {
                     const GROUPS: &[ShortcutGroup<'_>] = &[
@@ -469,16 +592,7 @@ impl eframe::App for GalleryApp {
             }
         }
 
-        if let Some((msg, at)) = self.toast.clone() {
-            let alpha = toast_alpha(at.elapsed());
-            if alpha <= 0.0 {
-                self.toast = None;
-            } else {
-                paint_floating_toast(&ctx, &theme, self.last_canvas_rect, &msg, alpha);
-                ctx.request_repaint();
-            }
-        }
-
+        self.toast.show_ui(&ctx, &theme, self.last_canvas_rect);
         paint_csd_border(&ctx, &theme, content_rect, maximized);
     }
 }

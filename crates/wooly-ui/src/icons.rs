@@ -4,6 +4,7 @@ use crate::fonts::decode_png_rgba;
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 use std::hash::Hash;
 
 /// An icon identifier backed by embedded 48×48 monochrome white PNG bytes.
@@ -20,6 +21,14 @@ pub trait IconProvider<K> {
 /// Lazily uploads embedded white PNG icons as linear-filtered egui textures.
 pub struct IconAtlas<K> {
     textures: HashMap<K, TextureHandle>,
+}
+
+impl<K> fmt::Debug for IconAtlas<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IconAtlas")
+            .field("cached_textures", &self.textures.len())
+            .finish()
+    }
 }
 
 impl<K: IconAsset> Default for IconAtlas<K> {
@@ -69,6 +78,7 @@ impl<K: IconAsset> IconProvider<K> for IconAtlas<K> {
 
 /// Core monochrome suite chrome icons (Lucide ISC, rasterized as 48×48 white PNGs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum CoreIcon {
     File,
     Close,
@@ -90,7 +100,7 @@ pub enum CoreIcon {
 }
 
 impl CoreIcon {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: &'static [Self] = &[
         Self::File,
         Self::Close,
         Self::Menu,
@@ -148,10 +158,18 @@ mod tests {
 
     #[test]
     fn all_core_icons_decode_at_48x48() {
-        for icon in CoreIcon::ALL {
+        for &icon in CoreIcon::ALL {
             let img = decode_png_rgba(icon.png_bytes())
                 .unwrap_or_else(|| panic!("{icon:?} failed to decode"));
             assert_eq!(img.resolution(), [48, 48], "{icon:?} size");
         }
+    }
+
+    #[test]
+    fn icon_atlas_implements_debug() {
+        let atlas = CoreIconAtlas::new();
+        let dbg = format!("{atlas:?}");
+        assert!(dbg.contains("IconAtlas"));
+        assert!(dbg.contains("cached_textures: 0"));
     }
 }

@@ -2,9 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Standard filename for per-app user preferences.
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -24,7 +25,19 @@ pub const DEFAULT_LEFT_SIDEBAR_WIDTH: f32 = 236.0;
 /// Suite-wide default right sidebar width (logical px).
 pub const DEFAULT_RIGHT_SIDEBAR_WIDTH: f32 = 228.0;
 
+/// Maximum size of `<config_dir>/<app_slug>.log` before it is truncated on the next write (1 MiB).
+const MAX_APP_LOG_BYTES: u64 = 1024 * 1024;
+
 static SETTINGS_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static GLOBAL_WRITES_DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// Globally disable or re-enable disk persistence performed via [`GlobalSettingsWriter`].
+///
+/// Intended for consumer test harnesses that need to suppress writes to user config directories
+/// in addition to `#[cfg(not(test))]` guards.
+pub fn set_global_writes_disabled(disabled: bool) {
+    GLOBAL_WRITES_DISABLED.store(disabled, Ordering::SeqCst);
+}
 
 /// Appearance preference stored as `"default"`, `"light"`, or `"dark"`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -36,12 +49,16 @@ pub enum ColorTheme {
 }
 
 impl ColorTheme {
-    /// Parse a stored appearance string (`"light"`, `"dark"`, or `"default"` / anything else → `System`).
+    /// Parse a stored appearance string (`"light"`, `"dark"`, or `"default"` / anything else → `System`),
+    /// matching ASCII case-insensitively after trimming surrounding whitespace.
     pub fn from_storage(s: &str) -> Self {
-        match s.trim() {
-            "light" => Self::Light,
-            "dark" => Self::Dark,
-            _ => Self::System,
+        let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("light") {
+            Self::Light
+        } else if trimmed.eq_ignore_ascii_case("dark") {
+            Self::Dark
+        } else {
+            Self::System
         }
     }
 
@@ -64,11 +81,7 @@ impl Serialize for ColorTheme {
 impl<'de> Deserialize<'de> for ColorTheme {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
-        Ok(match s.trim().to_ascii_lowercase().as_str() {
-            "light" => Self::Light,
-            "dark" => Self::Dark,
-            _ => Self::System,
-        })
+        Ok(Self::from_storage(&s))
     }
 }
 
@@ -154,6 +167,12 @@ pub fn sanitize_recent_paths(
 /// regular-file destination check, `rename`, and Unix parent-directory `sync_all`.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    if path.exists() && !path.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "destination is not a regular file",
+        ));
+    }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -162,12 +181,33 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(SETTINGS_FILE);
-    let n = SETTINGS_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{file_name}.wooly-tmp-{}-{n}", std::process::id()));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&tmp)?;
+    let pid = std::process::id();
+    let (tmp, file) = {
+        const MAX_ATTEMPTS: usize = 64;
+        let mut attempts = 0usize;
+        loop {
+            let n = SETTINGS_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(".{file_name}.wooly-tmp-{pid}-{n}"));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => break (candidate, file),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::AlreadyExists
+                        && attempts + 1 < MAX_ATTEMPTS =>
+                {
+                    attempts += 1;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    };
+    let result = (|mut file: std::fs::File| -> std::io::Result<()> {
         file.write_all(contents)?;
         file.sync_all()?;
+        drop(file);
         if path.exists() && !path.is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -180,7 +220,7 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
             let _ = dir.sync_all();
         }
         Ok(())
-    })();
+    })(file);
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -212,22 +252,37 @@ pub fn write_settings_bytes(app_slug: &str, path: &Path, json: &str) -> Result<b
     Ok(true)
 }
 
-/// Append a best-effort diagnostic line to `<config_dir>/<app_slug>.log` (and `stderr` in debug builds).
+fn append_log_line_to_path(path: &Path, message: &str) {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let truncate = std::fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_APP_LOG_BYTES);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true);
+    if truncate {
+        opts.truncate(true);
+    } else {
+        opts.append(true);
+    }
+    if let Ok(mut file) = opts.open(path) {
+        use std::io::Write;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{ts}] {message}");
+    }
+}
+
+/// Append a best-effort diagnostic line prefixed with a Unix epoch second timestamp
+/// to `<config_dir>/<app_slug>.log` (and `stderr` in debug builds).
+///
+/// If the log file exceeds 1 MiB (`1024 * 1024` bytes), it is truncated before writing.
 pub fn append_app_log(app_slug: &str, message: &str) {
     #[cfg(debug_assertions)]
     eprintln!("{message}");
     let path = config_dir(app_slug).join(format!("{app_slug}.log"));
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        use std::io::Write;
-        let _ = writeln!(file, "{message}");
-    }
+    append_log_line_to_path(&path, message);
 }
 
 pub type SettingsWriteFn = Box<dyn Fn(&Path, &str) -> Result<bool, String> + Send + Sync>;
@@ -372,12 +427,48 @@ impl SettingsWriter {
     }
 
     /// Block until every write submitted before this call has completed (or failed).
+    ///
+    /// Applications should call `flush()` explicitly in `eframe::App::on_exit` so pending writes
+    /// finish cleanly before process teardown.
     pub fn flush(&self) {
         let mut state = lock_writer_state(&self.shared.state);
         let target = state.submitted;
         while state.completed < target && state.worker_alive {
             state = wait_writer_state(&self.shared.condvar, state);
         }
+    }
+
+    /// Block until every write submitted before this call has completed (or failed),
+    /// or until `timeout` elapses.
+    ///
+    /// Returns `true` if all submitted writes finished before the deadline (or the worker exited),
+    /// or `false` if waiting timed out.
+    pub fn flush_timeout(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now().checked_add(timeout);
+        let mut state = lock_writer_state(&self.shared.state);
+        let target = state.submitted;
+        while state.completed < target && state.worker_alive {
+            let remaining = match deadline {
+                Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
+                    Some(rem) if !rem.is_zero() => rem,
+                    _ => return false,
+                },
+                None => {
+                    state = wait_writer_state(&self.shared.condvar, state);
+                    continue;
+                }
+            };
+            let (next_state, wait_result) = self
+                .shared
+                .condvar
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next_state;
+            if wait_result.timed_out() && state.completed < target && state.worker_alive {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -410,7 +501,7 @@ extern "C" fn flush_all_registered_at_exit() {
             guard.clone()
         };
         for writer in writers {
-            writer.flush();
+            let _ = writer.flush_timeout(Duration::from_secs(2));
         }
     }
 }
@@ -421,13 +512,18 @@ fn register_static_writer(writer: &'static SettingsWriter) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .push(writer);
     ATEXIT_REGISTERED.call_once(|| {
-        // SAFETY: `flush_all_registered_at_exit` only locks the mutexes and waits for worker
-        // threads owned by `'static` writers to finish pending writes; all remain valid at exit.
+        // SAFETY: `flush_all_registered_at_exit` only locks the mutexes and performs a bounded
+        // wait for worker threads owned by `'static` writers to finish pending writes; all remain
+        // valid at exit.
         let _ = unsafe { atexit(flush_all_registered_at_exit) };
     });
 }
 
-/// Lazily-initialized per-app static [`SettingsWriter`] that automatically flushes via `atexit`.
+/// Lazily-initialized per-app static [`SettingsWriter`] with a bounded best-effort `atexit` flush.
+///
+/// Applications should still call [`GlobalSettingsWriter::flush`] explicitly inside
+/// `eframe::App::on_exit` so pending settings writes complete deterministically before CRT
+/// teardown (especially on Windows, where OS teardown may already have terminated worker threads).
 pub struct GlobalSettingsWriter {
     app_slug: &'static str,
     inner: OnceLock<SettingsWriter>,
@@ -459,19 +555,50 @@ impl GlobalSettingsWriter {
     }
 
     /// Submit serialized JSON for coalesced background persistence.
+    ///
+    /// No-op while global writes are disabled via [`set_global_writes_disabled`].
     pub fn submit(&'static self, json: String) {
+        if GLOBAL_WRITES_DISABLED.load(Ordering::SeqCst) {
+            return;
+        }
         self.writer().submit(json);
     }
 
     /// Submit serialized JSON and wait until it completes.
+    ///
+    /// No-op while global writes are disabled via [`set_global_writes_disabled`].
     pub fn submit_sync(&'static self, json: String) {
+        if GLOBAL_WRITES_DISABLED.load(Ordering::SeqCst) {
+            return;
+        }
         self.writer().submit_and_flush(json);
     }
 
     /// Block until every write submitted so far has completed (if initialized).
+    ///
+    /// Applications should call `flush()` explicitly in `eframe::App::on_exit`.
+    /// No-op while global writes are disabled via [`set_global_writes_disabled`].
     pub fn flush(&'static self) {
+        if GLOBAL_WRITES_DISABLED.load(Ordering::SeqCst) {
+            return;
+        }
         if let Some(writer) = self.inner.get() {
             writer.flush();
+        }
+    }
+
+    /// Block until every write submitted so far has completed (if initialized),
+    /// or until `timeout` elapses.
+    ///
+    /// Returns `true` if all submitted writes finished before the deadline (or if the writer
+    /// was not initialized or global writes are disabled), or `false` on timeout.
+    pub fn flush_timeout(&'static self, timeout: Duration) -> bool {
+        if GLOBAL_WRITES_DISABLED.load(Ordering::SeqCst) {
+            return true;
+        }
+        match self.inner.get() {
+            Some(writer) => writer.flush_timeout(timeout),
+            None => true,
         }
     }
 
@@ -485,9 +612,8 @@ impl GlobalSettingsWriter {
 mod tests {
     use super::*;
     use std::fs;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Barrier;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     fn temp_settings_path(name: &str) -> (PathBuf, PathBuf) {
         let n = SETTINGS_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -511,7 +637,8 @@ mod tests {
         assert_eq!(ColorTheme::from_storage("default"), ColorTheme::System);
         assert_eq!(ColorTheme::from_storage("  dark  "), ColorTheme::Dark);
         assert_eq!(ColorTheme::from_storage(""), ColorTheme::System);
-        assert_eq!(ColorTheme::from_storage("LIGHT"), ColorTheme::System);
+        assert_eq!(ColorTheme::from_storage("LIGHT"), ColorTheme::Light);
+        assert_eq!(ColorTheme::from_storage("DARK"), ColorTheme::Dark);
         assert_eq!(ColorTheme::from_storage("unknown"), ColorTheme::System);
         assert_eq!(ColorTheme::Light.to_storage(), "light");
         assert_eq!(ColorTheme::Dark.to_storage(), "dark");
@@ -533,6 +660,143 @@ mod tests {
             serde_json::from_str::<ColorTheme>("\"anything\"").unwrap(),
             ColorTheme::System
         );
+    }
+
+    #[test]
+    fn color_theme_from_storage_matches_deserialize_case_insensitively() {
+        let cases = [
+            ("light", ColorTheme::Light),
+            ("LIGHT", ColorTheme::Light),
+            ("Light", ColorTheme::Light),
+            ("  LiGhT \t\n", ColorTheme::Light),
+            ("dark", ColorTheme::Dark),
+            ("DARK", ColorTheme::Dark),
+            ("Dark", ColorTheme::Dark),
+            ("\t dArK  ", ColorTheme::Dark),
+            ("default", ColorTheme::System),
+            ("DEFAULT", ColorTheme::System),
+            ("system", ColorTheme::System),
+            ("", ColorTheme::System),
+            ("   ", ColorTheme::System),
+            ("unknown", ColorTheme::System),
+        ];
+        for (raw, expected) in cases {
+            let from_storage = ColorTheme::from_storage(raw);
+            let json = serde_json::to_string(raw).unwrap();
+            let deserialized: ColorTheme = serde_json::from_str(&json).unwrap();
+            assert_eq!(from_storage, expected, "from_storage mismatch for {raw:?}");
+            assert_eq!(
+                deserialized, from_storage,
+                "Deserialize mismatch for {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn atomic_write_creates_replaces_and_rejects_directories() {
+        let (dir, path) = temp_settings_path("atomic_direct");
+        fs::create_dir_all(&dir).unwrap();
+
+        // Creates a fresh file.
+        atomic_write(&path, b"first payload").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"first payload");
+        assert_eq!(fs::read_dir(&dir).unwrap().flatten().count(), 1);
+
+        // Replaces an existing file atomically without leaving temp files behind.
+        atomic_write(&path, b"second payload").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second payload");
+        assert_eq!(fs::read_dir(&dir).unwrap().flatten().count(), 1);
+
+        // Rejects directory destinations without removing or corrupting them.
+        let subdir = dir.join("nested_dir");
+        fs::create_dir_all(&subdir).unwrap();
+        let err = atomic_write(&subdir, b"nope").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(subdir.is_dir());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_log_line_prefixes_timestamp_and_truncates_oversized_file() {
+        let (dir, _) = temp_settings_path("app_log");
+        let log_path = dir.join("wooly-test.log");
+
+        append_log_line_to_path(&log_path, "first message");
+        let content = fs::read_to_string(&log_path).unwrap();
+        let line = content.trim_end_matches('\n');
+        let rest = line.strip_prefix('[').expect("timestamp opening bracket");
+        let (ts_str, msg) = rest.split_once("] ").expect("timestamp closing bracket");
+        assert!(!ts_str.is_empty() && ts_str.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(msg, "first message");
+
+        // Oversized log (> 1 MiB) gets truncated before the next write.
+        let oversized = vec![b'x'; (MAX_APP_LOG_BYTES as usize) + 64];
+        fs::write(&log_path, &oversized).unwrap();
+        assert!(fs::metadata(&log_path).unwrap().len() > MAX_APP_LOG_BYTES);
+
+        append_log_line_to_path(&log_path, "after cap");
+        let rotated = fs::read_to_string(&log_path).unwrap();
+        assert!(rotated.len() < 128);
+        assert!(rotated.ends_with("] after cap\n"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_writer_flush_timeout_expires_then_succeeds() {
+        let (dir, path) = temp_settings_path("flush_timeout");
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let writer = SettingsWriter::start_with(
+            path.clone(),
+            Box::new(|_| {}),
+            Box::new({
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                move |p, json| {
+                    entered.wait();
+                    release.wait();
+                    write_settings_bytes("wooly-test", p, json)
+                }
+            }),
+        );
+
+        assert!(writer.flush_timeout(Duration::ZERO));
+
+        writer.submit("{\"timed\":true}".to_string());
+        entered.wait();
+
+        assert!(!writer.flush_timeout(Duration::ZERO));
+        assert!(!writer.flush_timeout(Duration::from_millis(40)));
+
+        release.wait();
+        assert!(writer.flush_timeout(Duration::from_secs(2)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"timed\":true}");
+        assert!(writer.flush_timeout(Duration::ZERO));
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn global_settings_writer_respects_disabled_flag() {
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                set_global_writes_disabled(false);
+            }
+        }
+        static DISABLED_TEST_WRITER: GlobalSettingsWriter =
+            GlobalSettingsWriter::new("wooly-settings-disabled-test");
+
+        let _guard = ResetGuard;
+        set_global_writes_disabled(true);
+        DISABLED_TEST_WRITER.submit("{\"ignored\":1}".to_string());
+        DISABLED_TEST_WRITER.submit_sync("{\"ignored\":2}".to_string());
+        DISABLED_TEST_WRITER.flush();
+        assert!(DISABLED_TEST_WRITER.flush_timeout(Duration::from_millis(10)));
+        assert!(DISABLED_TEST_WRITER.inner.get().is_none());
     }
 
     #[test]

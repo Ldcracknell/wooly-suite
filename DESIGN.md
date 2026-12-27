@@ -22,12 +22,17 @@ Every Wooly app shares a **flat, neutral-monochrome, hairline-bordered UI**: OLE
 | `border_subtle` | `#1f1f1f` | `#e4e4e7` | 1 px dividers, outer unmaximized CSD border, hairline card borders, inactive inputs |
 | `border_strong` | `#2e2e2e` | `#d4d4d8` | Workspace card outline, modal window border, secondary button border, hovered controls |
 | `text_primary` | `#ededed` | `#18181b` | Headings, active labels, active tab titles, primary controls |
-| `text_secondary` | `#8f8f8f` | `#71717a` | Modal body copy, inactive tab titles, idle icons, key hints |
-| `text_muted` | `#5c5c5c` | `#a1a1aa` | Metadata, file paths, section labels, disabled tint, modified dot |
+| `text_secondary` | `#a1a1aa` | `#52525b` | Modal body copy, inactive tab titles, idle icons, key hints (WCAG AA) |
+| `text_muted` | `#787880` | `#6e6e77` | Metadata, file paths, section labels, modified dot (readable ~4.5:1 contrast) |
 | `canvas_well` | `#0c0c0c` | `#ececef` | Recessed backdrop directly behind the document canvas / page |
 | `accent` | `#e5e5e5` | `#18181b` | Primary button fill, active drag indicators, drop-zone outline |
-| `focus_ring` | `#52525b` | `#52525b` | Active/focused input stroke |
-| `danger` | `#ef4444` | `#dc2626` | Destructive buttons (`Don't Save`, `Delete`, `Replace`, `Discard All`), error text, close-button hover |
+| `accent_hover` | `#ffffff` | `#27272a` | Hovered primary buttons and primary toolbar action pills |
+| `focus_ring` | `#52525b` | `#52525b` | Active/focused input stroke and `1.5px` keyboard focus rings |
+| `danger` | `#ef4444` | `#dc2626` | Error/validation text (>5:1 on dark `#111111`), pressed danger buttons |
+| `danger_fill` | `#dc2626` | `#dc2626` | Destructive button fill (`Don't Save`, `Delete`, `Replace`, `Discard All`; 4.83:1 WCAG AA with white text) and Close caption hover |
+| `danger_hover` | `#b91c1c` | `#b91c1c` | Hovered destructive buttons and pressed Close caption button |
+| `icon_active_bg` | `#2a2a2a` | `#d4d4d8` | Active/toggled icon button fill and hovered tab close pill |
+| `icon_active_fg` | `#ffffff` | `#09090b` | Active/toggled icon button glyph tint |
 
 ### Theme Switching Rules
 - Store appearance preference with `wooly_settings::ColorTheme` (`"default"` = System, `"light"`, `"dark"`) under JSON key `"color_scheme"`.
@@ -46,7 +51,7 @@ Every Wooly app shares a **flat, neutral-monochrome, hairline-bordered UI**: OLE
   - `Small`: `11pt` Proportional (`section_label` strong `text_muted`, status HUD)
 
 ### Geometry & Spacing
-- **Radii**: `10px` for windows/modals/workspace card/drop card; `8px` for floating toasts; `6px` for buttons, tabs, segmented tracks, hairline frames, popups; `5px` for segmented pills, CSD caption hovers, inline toolbar pills; `2px` for slider tracks.
+- **Radii**: `10px` for windows/modals/workspace card/drop card/busy card; `8px` for floating toasts; `6px` for buttons, tabs, segmented tracks, hairline frames, popups; `5px` for segmented pills, CSD caption hovers, inline toolbar pills; `2px` for slider tracks.
 - **Shadows**: None (`Shadow::NONE` on all windows and popups). Separation is conveyed strictly by tonal steps (`bg_base` → `bg_surface` → `bg_elevated`) and `1px` borders.
 - **Global egui spacing**: `item_spacing = (6, 6)`, `button_padding = (8, 4)`, `window_margin = 10`, `menu_margin = 6`.
 
@@ -62,10 +67,10 @@ Every Wooly desktop app uses a borderless Client-Side Decorated (CSD) shell buil
 - **Edge resize**: Call `handle_csd_resize(...)` on every frame when not blocked by a modal, maximize state, or active canvas drag.
 
 ### Standard Shell Anatomy
-1. **Top Strip (`38px` exact height, `bg_base`, `Margin::symmetric(8, 5)`)**:
+1. **Top Strip (`38px` exact height, `bg_base`, `Margin::symmetric(8, 5)`) — use `wooly_ui::chrome::show_tab_strip`**:
    - Left: Hamburger menu button (`28×28`, `CoreIcon::Menu`, popup min-width `220px`).
-   - Middle-left: Horizontally scrollable tab strip (`tab_pill_with_tooltip`, hidden scrollbar + `paint_horizontal_overflow_hints`), followed by `+` New Tab button (`28×28`, `CoreIcon::Plus`).
-   - Middle-right: `titlebar_drag_spacer` (drag moves window, double-click toggles maximize/restore).
+   - Middle-left: Responsive horizontally scrollable tab strip (`tab_pill_item`, hidden scrollbar + `paint_horizontal_overflow_hints`, 4px-threshold drag-to-reorder with accent insertion bar, and right-click context menu: `Close`, `Close Others`, `Close Tabs to the Right`, `Duplicate Tab`), followed by `+` New Tab button (`28×28`, `CoreIcon::Plus`).
+   - Middle-right: `titlebar_drag_spacer` (drag moves window, double-click toggles maximize/restore; gracefully falls back to flush-right alignment on narrow viewports so window controls are never pushed off-screen).
    - Far right: `window_controls_row` (Minimize, Maximize/Restore, Close — `34×26` each, `2px` gap; Close triggers the app's unsaved-changes / quit flow).
 2. **Collapsible Left / Right Sidebars (`bg_base`, `Margin::same(8)`)**:
    - Default widths: Left `236px`, Right `228px` (clamped to `[196, 360]` via `wooly_settings::clamp_sidebar_width`).
@@ -79,9 +84,9 @@ Every Wooly desktop app uses a borderless Client-Side Decorated (CSD) shell buil
      - Bottom status HUD (`24px`) with `1px border_subtle` top hairline.
 
 ### Transient Feedback Overlays
-- **Floating Toast**: `paint_floating_toast` + `toast_alpha` (`2400ms` total, `350ms` linear fade, `bg_surface` 94% alpha, `8px` radius, `1px border_strong`, `12×6` padding, centered `14px` above workspace bottom).
-- **File Drag-and-Drop**: `paint_drop_files_overlay` (`Order::Tooltip`, theme-aware full-window scrim, `2px accent` inset rect, centered `10px` `bg_surface` card).
-- **Busy Spinner**: `paint_busy_overlay` (`Order::Foreground`, centered non-interactable popup with `ui.spinner()` + concise label).
+- **Floating Toast**: Use `wooly_ui::chrome::ToastState` (wraps `paint_floating_toast` + `toast_alpha`: `2400ms` total, `350ms` linear fade, sleeps until fade begins and repaints at ~60fps only during fade, `bg_surface` 94% alpha, `8px` radius, `1px border_strong`, `12×6` padding, text wrapped to canvas width, centered `14px` above workspace bottom).
+- **File Drag-and-Drop**: `paint_drop_files_overlay` (`Order::Tooltip`, theme-aware full-window scrim, `2px accent` solid inset rect, centered `10px` `bg_surface` card with wrapped label).
+- **Busy Spinner**: `paint_busy_overlay` (`Order::Foreground`, centered non-interactable Wooly surface card — `bg_surface`, `1px border_strong`, `10px` radius, `12×8` padding — with `ui.spinner()` + concise label).
 
 ---
 
@@ -89,19 +94,19 @@ Every Wooly desktop app uses a borderless Client-Side Decorated (CSD) shell buil
 
 | Widget | Function | Size / Rules |
 |---|---|---|
-| Standard icon button | `icon_button` / `icon_button_tex` | `28×28`, `16px` glyph, `6px` radius |
-| Compact toolbar icon button | `icon_button_compact*` | `24×24`, `14px` glyph, `6px` radius |
-| Modal / form button | `action_button(..., ButtonKind)` | `min 72×28`, `13pt`, `6px` radius (`Primary`, `Secondary`, `Danger`) |
-| Inline toolbar action pill | `toolbar_action_button` | `22px` height, `11.5pt`, `5px` radius — **never use in modal footers** |
-| Segmented control | `segmented_control` / `_full_width` | `26px` / `28px` height, `bg_elevated` track, `bg_active` selected pill |
-| Integer slider | `slider` | `18px` hit height, `4px` track, `5px`/`5.5px` thumb + `bg_surface` halo |
-| Tab pill | `tab_pill_with_tooltip*` | `26px` height, `13px` icon, `12pt` label, `•` modified dot, hover-reveal close |
+| Standard icon button | `icon_button` / `icon_button_tex` | `28×28`, `16px` glyph, `6px` radius, focus ring, `Role::Button` |
+| Compact toolbar icon button | `icon_button_compact*` | `24×24`, `14px` glyph, `6px` radius, focus ring, `Role::Button` |
+| Modal / form button | `action_button` / `action_button_response` | `min 72×28`, `14px` horizontal padding, `13pt`, `6px` radius, focus ring (`Primary`, `Secondary`, `Danger`) |
+| Inline toolbar action pill | `toolbar_action_button` / `_response` | `22px` height, `11.5pt`, `5px` radius, focus ring — **never use in modal footers** |
+| Segmented control | `segmented_control` / `_full_width` | `26px` / `28px` height, `bg_elevated` track, `bg_active` selected/pressed pill, Left/Right arrow nav + focus ring |
+| Integer slider | `slider` | `18px` hit height, `4px` track, `5px`/`5.5px` thumb + halo, immediate pointer-down, keyboard nav (`Arrows`/`PgUp`/`PgDn`/`Home`/`End`), AccessKit numeric bounds |
+| Tab pill | `tab_pill_item*` / `tab_pill_with_tooltip*` | `26px` height, `13px` icon, `12pt` label truncated at `MAX_TAB_TITLE_WIDTH = 180px` (`…`), `•` modified dot, hover-reveal close (`Close tab` tooltip, drag-isolated) |
 | Section label | `section_label` | `11pt` strong `text_muted` |
 
 ### Button Role Semantics (`ButtonKind`)
-- **`Primary`**: The single recommended positive/commit action (`Save`, `OK`, `Close`, `Recover Tabs`, `Download & Install`, `Create`, `Apply`). Fill = `accent`, inverted text.
-- **`Danger`**: Destructive or data-discarding actions (`Don't Save`, `Delete`, `Replace`, `Discard All`). Fill = `danger`, white text.
-- **`Secondary`**: Cancel, dismiss, or non-destructive alternatives (`Cancel`, `Later`, `View Release`, `Reset`). Fill = `bg_elevated`, `1px border_strong`, `text_primary`.
+- **`Primary`**: The single recommended positive/commit action (`Save`, `OK`, `Close`, `Recover Tabs`, `Download & Install`, `View Release` when manual, `Create`, `Apply`). Fill = `accent` (`accent_hover` on hover), inverted text.
+- **`Danger`**: Destructive or data-discarding actions (`Don't Save`, `Delete`, `Replace`, `Discard All`). Fill = `danger_fill` (`danger_hover` on hover, `danger` when pressed), white text (4.83:1 WCAG AA contrast).
+- **`Secondary`**: Cancel, dismiss, or non-destructive alternatives (`Cancel`, `Later`, `View Release` when auto-update is available, `Reset`). Fill = `bg_elevated`, `1px border_strong`, `text_primary`.
 
 ---
 
@@ -112,11 +117,12 @@ Every blocking modal across the suite **must** be rendered via `wooly_ui::modal:
 ### Shell & Interaction Invariants
 1. **Scrim**: Full `ctx.viewport_rect()`, `Order::Middle`, `Color32::from_black_alpha(140)`, blocks pointer clicks underneath.
 2. **Focus Isolation**: Blocking modals **always** call `ctx.memory_mut(|m| m.set_modal_layer(...))` so keyboard focus and shortcuts cannot leak behind the modal.
-3. **Frame**: `bg_surface`, `1px border_strong`, `10px` corner radius, `16px` inner margin, centered (`Align2::CENTER_CENTER`), `movable(false)`, `auto_sized()`, fixed width.
+3. **Frame**: `bg_surface`, `1px border_strong`, `10px` corner radius, `16px` inner margin, centered (`Align2::CENTER_CENTER`), `movable(false)`, `auto_sized()`, fixed width (clamped to `(viewport_width - 48px).max(200px)` on narrow viewports).
 4. **Typography & Structure**:
    - Start with `heading(ui, theme, "Sentence case title")` (`16pt` strong `text_primary` + `8px` gap). **No horizontal divider rules under headers or above footers.**
    - Use `body_label` (`13pt text_secondary`) for explanatory prose, `muted_label` (`12pt text_muted`) for paths/metadata, and `error_label` (`12pt danger`) for errors.
    - Put `ui.add_space(12.0)` directly above the footer button row.
+   - Long alert and update error messages scroll inside a bounded `260px` vertical `ScrollArea` so action buttons never get pushed off-screen.
 5. **Footer Button Order**:
    - Always use `right_aligned_row` (RTL layout).
    - **Rightmost** = primary / commit action (or primary destructive action on confirm-delete/replace).
@@ -128,10 +134,12 @@ Every blocking modal across the suite **must** be rendered via `wooly_ui::modal:
      - Unsaved changes: `[Cancel (Secondary)]  [Don't Save (Danger)]  [Save (Primary)]`
      - Crash recovery: `[Discard All (Danger)]  [Recover Tabs (Primary)]`
      - Update available: `[Later (Secondary)]  [View Release (Secondary)]  [Download & Install (Primary)]`
+     - Manual update available (`UpdateDialogView::ManualAvailable`): `[Later (Secondary)]  [View Release (Primary)]`
 6. **Keyboard Behavior**:
-   - `Escape` is centrally consumed (`Modifiers::NONE`) to cancel/close, **except** when `blocks_escape = true` (`CrashRecovery`, `Update(Checking | Downloading)`, keybind capture).
-   - `Enter` uses `enter_pressed(ctx, just_opened)` so holding Enter when opening a modal or pressing Enter inside a focused widget never accidentally confirms.
-   - Destructive prompts without explicit intent (`UnsavedChanges`, `ConfirmDelete`, `CrashRecovery`) **do not** bind `Enter`.
+   - `Escape` is consumed **after** rendering the modal body (`Modifiers::NONE`) only when `!blocks_escape` and no popup (`ComboBox` / menu) was open before or after the modal body, so pressing `Escape` inside a modal `ComboBox` closes the popup first without dismissing the dialog.
+   - `blocks_escape = true` is mandatory on `CrashRecovery`, `Update(Checking | Downloading)`, and keybind capture.
+   - `Enter` uses `enter_pressed(ctx, just_opened)` with per-modal multi-pass opening-frame tracking (and `reset_modal_open_state` on close) so holding Enter when opening a modal or pressing Enter inside a focused widget never accidentally confirms.
+   - Destructive prompts (`UnsavedChanges`, `OverwriteConfirm`, `ConfirmDelete`, `CrashRecovery`) **do not** bind `Enter`.
 
 ### Standard Suite Dialogs (Never Re-Implement)
 
@@ -142,13 +150,13 @@ Every blocking modal across the suite **must** be rendered via `wooly_ui::modal:
 | Alert | `show_alert_body` / `_modal` | `320px` | Close |
 | Replace existing file? | `show_overwrite_confirm_body` / `_modal` | `390px` | Cancel |
 | Destructive delete | `show_confirm_delete_body` / `_modal` | `320px` | Cancel |
-| Updates | `show_update_dialog_body` / `_modal` | `320px` | Blocked while Checking/Downloading |
+| Updates | `show_update_dialog_body` / `_modal` | `380px` | Blocked while Checking/Downloading |
 | Keyboard shortcuts | `show_shortcuts_reference_list` / `_dialog_body` | `440px` | Close |
 | About | `show_about_body` / `_modal` | `360px` | Close |
 
 ### Copy Style Rules
 - **Dialog headings**: Sentence case (`"Unsaved changes"`, `"Crash recovery"`, `"Replace existing file?"`, `"Delete layer"`).
-- **Buttons**: Verb-first Title Case (`"Save"`, `"Don't Save"`, `"Cancel"`, `"Replace"`, `"Delete"`, `"Recover Tabs"`, `"Discard All"`, `"Download & Install"`, `"Close"`, `"OK"`). Never use vague `"Yes"` / `"No"`.
+- **Buttons**: Verb-first Title Case (`"Save"`, `"Don't Save"`, `"Cancel"`, `"Replace"`, `"Delete"`, `"Recover Tabs"`, `"Discard All"`, `"Download & Install"`, `"View Release"`, `"Close"`, `"OK"`). Never use vague `"Yes"` / `"No"`.
 - **Ellipses**: Use a real Unicode ellipsis (`…`) on actions that open a dialog or prompt (`"Open…"`, `"Save As…"`, `"Export…"`, `"Check for Updates…"`).
 
 ---
@@ -156,13 +164,13 @@ Every blocking modal across the suite **must** be rendered via `wooly_ui::modal:
 ## 5. Menus & Universal Shortcuts
 
 ### Top-Level Hamburger Menu Order
-1. **File** — `New` (`Ctrl+N`), *(optional app new variants)*, `Open…` (`Ctrl+O`), `Recent Files` (`wooly_ui::chrome::recent_files_menu`), separator, `Save` (`Ctrl+S`), `Save As…` (`Ctrl+Shift+S`), `Export…` (`Ctrl+E`), `Close Tab` (`Ctrl+W`), `Reopen Closed Tab` (`Ctrl+Shift+T`), separator, `Quit` (`Ctrl+Q`).
+1. **File** — `New` (`Ctrl+N`), *(optional app new variants)*, `Open…` (`Ctrl+O`), `Recent Files` (`wooly_ui::chrome::recent_files_menu`, disambiguating colliding basenames with `" — <parent>"`), separator, `Save` (`Ctrl+S`), `Save As…` (`Ctrl+Shift+S`), `Export…` (`Ctrl+E`), `Close Tab` (`Ctrl+W`), `Reopen Closed Tab` (`Ctrl+Shift+T`), separator, `Quit` (`Ctrl+Q`).
 2. **Edit** — `Undo` (`Ctrl+Z`), `Redo` (`Ctrl+Shift+Z`), separator, `Cut` (`Ctrl+X`), `Copy` (`Ctrl+C`), `Paste` (`Ctrl+V`), *(optional app paste variants)*, separator, `Select All` (`Ctrl+A`), *(app edit items)*.
 3. *(App-specific domain menus — e.g. `Canvas` / `Layer` / `Adjustments` in Paint; `Insert` / `Format` / `Tools` in Docs)*
 4. **View** — `Zoom In` (`Ctrl+=`), `Zoom Out` (`Ctrl+-`), `Zoom 100%` (`Ctrl+1`), `Fit to Screen/Width` (`Ctrl+0`), separator, app view toggles, separator, sidebar toggles.
 5. **Settings** — `Appearance` (`wooly_ui::chrome::appearance_menu`: System / Dark / Light), app preference toggles, `Keybinds…` / `Keyboard Shortcuts…`, checkbox `Check for Updates on Launch`, `Check for Updates…`, *(optional `About <App>…`)*.
 
-Use `wooly_ui::chrome::menu_item` and `check_menu_item` so shortcut alignment and checkmarks (`"✓  "` / `"    "`) stay uniform.
+Use `wooly_ui::chrome::menu_item` and `check_menu_item` so shortcut alignment and the fixed `16px` leading checkmark gutter (`✓`) align labels pixel-perfectly across checked and unchecked items.
 
 ### Reserved Suite Shortcuts
 
@@ -201,6 +209,7 @@ Use `wooly_ui::chrome::menu_item` and `check_menu_item` so shortcut alignment an
 ### Self-Updater (`wooly-updater`)
 - Construct `UpdateConfig::new("<app-slug>", "<bin-name>", "Ldcracknell/<app-slug>", parse_packaged_version(env!("CARGO_PKG_VERSION")))`.
 - Check silently on launch when `check_updates_on_launch` is `true` (only open `Updates` modal when a newer verified release is found and no modal is already open).
+- On platforms without automatic binary updates, render `UpdateDialogView::ManualAvailable` (`[Later] [View Release]`) so users can download the release manually.
 - Require SHA-256 verification before installing; check for dirty tabs via `UnsavedChanges` before downloading and relaunching.
 - Open release URLs strictly via `wooly_updater::open_https_url`.
 - Check `wooly_updater::take_windows_update_failure_log` on startup and surface any failure via `Alert`.

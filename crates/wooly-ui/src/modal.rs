@@ -6,14 +6,14 @@
 //! and keyboard behavior across the entire suite.
 
 use crate::theme::ThemeColors;
-use crate::widgets::{action_button, ButtonKind};
+use crate::widgets::{action_button, action_button_response, hover_tooltip, ButtonKind};
 use egui::{Align2, Color32, CornerRadius, Frame, Id, Key, LayerId, Order, Pos2, Sense, Stroke, Ui, Vec2};
 use std::path::Path;
 
 /// Canonical modal widths across the Wooly suite.
 pub const WIDTH_ALERT: f32 = 320.0;
 pub const WIDTH_CONFIRM_DELETE: f32 = 320.0;
-pub const WIDTH_UPDATE: f32 = 320.0;
+pub const WIDTH_UPDATE: f32 = 380.0;
 pub const WIDTH_CRASH_RECOVERY: f32 = 360.0;
 pub const WIDTH_ABOUT: f32 = 360.0;
 pub const WIDTH_UNSAVED_CHANGES: f32 = 370.0;
@@ -22,6 +22,7 @@ pub const WIDTH_SHORTCUTS: f32 = 440.0;
 
 /// Presentation mode for [`show_modal_window`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum ModalMode {
     /// Standard dimmed scrim, centered immovable window, and `set_modal_layer` focus isolation.
     Blocking,
@@ -87,6 +88,19 @@ pub enum ModalWindowResult<T> {
     Body(T),
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ModalOpenTrack {
+    opened_frame: u64,
+    last_seen_frame: u64,
+}
+
+/// Clear stored open-frame tracking for modal `id` so re-opening the same modal on the
+/// immediately following frame still sees `just_opened == true`.
+pub fn reset_modal_open_state(ctx: &egui::Context, id: &str) {
+    let open_key = Id::unique(("wooly_modal_open_state", id));
+    ctx.data_mut(|d| d.remove_temp::<ModalOpenTrack>(open_key));
+}
+
 /// Paint the full-viewport blocking modal scrim (`alpha = 140`, `Order::Middle`).
 pub fn paint_scrim(ctx: &egui::Context) {
     let rect = ctx.viewport_rect();
@@ -110,8 +124,9 @@ pub fn modal_frame(theme: &ThemeColors) -> Frame {
         .inner_margin(egui::Margin::same(16))
 }
 
-/// Render a Wooly modal shell with scrim, `set_modal_layer` focus isolation, Escape consumption,
-/// `just_opened` frame guard, and canonical hairline framing.
+/// Render a Wooly modal shell with scrim, `set_modal_layer` focus isolation, popup-safe
+/// Escape consumption, multi-pass `just_opened` frame guard, responsive width clamping,
+/// and canonical hairline framing.
 pub fn show_modal_window<T>(
     ctx: &egui::Context,
     theme: &ThemeColors,
@@ -122,24 +137,31 @@ pub fn show_modal_window<T>(
         paint_scrim(ctx);
     }
 
-    if !config.blocks_escape && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
-    {
-        return ModalWindowResult::Escaped;
-    }
+    let popup_open_before = ctx.any_popup_open() || egui::Popup::is_any_open(ctx);
 
     let just_opened = if config.track_just_opened {
-        let open_key = Id::unique("wooly_modal_open_state");
+        let open_key = Id::unique(("wooly_modal_open_state", config.id));
         let frame = ctx.cumulative_frame_nr();
-        let modal_id_hash = Id::unique(("wooly_modal_open_id", config.id));
         ctx.data_mut(|d| {
-            let state = d
-                .get_temp_mut_or_insert_with::<(Id, u64)>(open_key, || (Id::NULL, 0));
-            let just = state.0 != modal_id_hash || state.1 + 1 < frame;
-            *state = (modal_id_hash, frame);
-            just
+            let track = d.get_temp_mut_or_insert_with(open_key, || ModalOpenTrack {
+                opened_frame: frame,
+                last_seen_frame: frame,
+            });
+            if track.last_seen_frame.saturating_add(1) < frame {
+                track.opened_frame = frame;
+            }
+            track.last_seen_frame = frame;
+            frame == track.opened_frame
         })
     } else {
         false
+    };
+
+    let content_w = ctx.content_rect().width();
+    let effective_width = if content_w.is_finite() && content_w > 0.0 {
+        config.width.min((content_w - 48.0).max(200.0))
+    } else {
+        config.width
     };
 
     let window_id = Id::unique(("wooly_modal_dialog", config.id));
@@ -165,15 +187,24 @@ pub fn show_modal_window<T>(
 
     let mut result = None;
     window.show(ctx, |ui| {
-        ui.set_min_width(config.width);
-        ui.set_max_width(config.width);
+        ui.set_min_width(effective_width);
+        ui.set_max_width(effective_width);
         result = Some(body(ui, just_opened));
     });
 
-    match result {
-        Some(value) => ModalWindowResult::Body(value),
-        None => ModalWindowResult::Escaped,
+    let popup_open_after = ctx.any_popup_open() || egui::Popup::is_any_open(ctx);
+    if !config.blocks_escape
+        && !popup_open_before
+        && !popup_open_after
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+    {
+        reset_modal_open_state(ctx, config.id);
+        return ModalWindowResult::Escaped;
     }
+
+    ModalWindowResult::Body(
+        result.expect("non-collapsible modal window without an open flag always renders its body"),
+    )
 }
 
 /// Primary modal heading (`16pt`, `text_primary`, strong, followed by `8px` space).
@@ -231,11 +262,10 @@ pub enum ConfirmAction {
 
 /// Render a standard `[Cancel] [Confirm]` right-aligned footer row.
 ///
-/// Pass `allow_enter = true` only when Enter confirmation is safe (not on unguarded destructive
-/// deletes unless explicitly intended).
+/// Pass `allow_enter = true` only when Enter confirmation is safe (not on destructive
+/// confirmations).
 pub fn confirm_cancel_row(
     ui: &mut Ui,
-    ctx: &egui::Context,
     theme: &ThemeColors,
     just_opened: bool,
     confirm_label: &str,
@@ -243,12 +273,13 @@ pub fn confirm_cancel_row(
     allow_enter: bool,
 ) -> Option<ConfirmAction> {
     let mut action = None;
-    let enter = allow_enter && enter_pressed(ctx, just_opened);
+    let enter = allow_enter && enter_pressed(ui.ctx(), just_opened);
     right_aligned_row(ui, |ui| {
-        if action_button(ui, theme, confirm_label, kind) || enter {
+        let confirm_clicked = action_button(ui, theme, confirm_label, kind);
+        let cancel_clicked = action_button(ui, theme, "Cancel", ButtonKind::Secondary);
+        if confirm_clicked || enter {
             action = Some(ConfirmAction::Confirm);
-        }
-        if action.is_none() && action_button(ui, theme, "Cancel", ButtonKind::Secondary) {
+        } else if cancel_clicked {
             action = Some(ConfirmAction::Cancel);
         }
     });
@@ -260,7 +291,7 @@ pub fn confirm_cancel_row(
 // ---------------------------------------------------------------------------
 
 /// Input for [`show_unsaved_changes_body`] / [`show_unsaved_changes_modal`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsavedChangesPrompt<'a> {
     /// Document display name (base filename or `"Untitled"`).
     pub doc_name: &'a str,
@@ -302,13 +333,14 @@ pub fn show_unsaved_changes_body(
     ui.add_space(12.0);
     let mut action = None;
     right_aligned_row(ui, |ui| {
-        if action_button(ui, theme, "Save", ButtonKind::Primary) {
+        let save_clicked = action_button(ui, theme, "Save", ButtonKind::Primary);
+        let dont_save_clicked = action_button(ui, theme, "Don't Save", ButtonKind::Danger);
+        let cancel_clicked = action_button(ui, theme, "Cancel", ButtonKind::Secondary);
+        if save_clicked {
             action = Some(UnsavedChangesAction::Save);
-        }
-        if action.is_none() && action_button(ui, theme, "Don't Save", ButtonKind::Danger) {
+        } else if dont_save_clicked {
             action = Some(UnsavedChangesAction::DontSave);
-        }
-        if action.is_none() && action_button(ui, theme, "Cancel", ButtonKind::Secondary) {
+        } else if cancel_clicked {
             action = Some(UnsavedChangesAction::Cancel);
         }
     });
@@ -336,18 +368,24 @@ pub fn show_unsaved_changes_modal(
 /// Returns `true` when dismissed via `OK` or `Enter`.
 pub fn show_alert_body(
     ui: &mut Ui,
-    ctx: &egui::Context,
     theme: &ThemeColors,
     title: &str,
     message: &str,
     just_opened: bool,
 ) -> bool {
     heading(ui, theme, title);
-    body_label(ui, theme, message);
+    egui::ScrollArea::vertical()
+        .id_salt("wooly_alert_message_scroll")
+        .max_height(260.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            body_label(ui, theme, message);
+        });
     ui.add_space(12.0);
     let mut closed = false;
     right_aligned_row(ui, |ui| {
-        if action_button(ui, theme, "OK", ButtonKind::Primary) || enter_pressed(ctx, just_opened)
+        if action_button(ui, theme, "OK", ButtonKind::Primary)
+            || enter_pressed(ui.ctx(), just_opened)
         {
             closed = true;
         }
@@ -362,24 +400,27 @@ pub fn show_alert_modal(
     title: &str,
     message: &str,
 ) -> bool {
-    match show_modal_window(
+    let closed = match show_modal_window(
         ctx,
         theme,
         ModalConfig::blocking("Alert", WIDTH_ALERT),
-        |ui, just_opened| show_alert_body(ui, ctx, theme, title, message, just_opened),
+        |ui, just_opened| show_alert_body(ui, theme, title, message, just_opened),
     ) {
         ModalWindowResult::Escaped => true,
         ModalWindowResult::Body(closed) => closed,
+    };
+    if closed {
+        reset_modal_open_state(ctx, "Alert");
     }
+    closed
 }
 
 /// Body for the canonical Wooly "Replace existing file?" dialog (`width = WIDTH_OVERWRITE_CONFIRM = 390`).
+/// Enter does NOT auto-confirm destructive file replacement.
 pub fn show_overwrite_confirm_body(
     ui: &mut Ui,
-    ctx: &egui::Context,
     theme: &ThemeColors,
     path: &Path,
-    just_opened: bool,
 ) -> Option<ConfirmAction> {
     heading(ui, theme, "Replace existing file?");
     body_label(
@@ -390,15 +431,7 @@ pub fn show_overwrite_confirm_body(
     ui.add_space(4.0);
     muted_label(ui, theme, path.display().to_string());
     ui.add_space(12.0);
-    confirm_cancel_row(
-        ui,
-        ctx,
-        theme,
-        just_opened,
-        "Replace",
-        ButtonKind::Danger,
-        true,
-    )
+    confirm_cancel_row(ui, theme, false, "Replace", ButtonKind::Danger, false)
 }
 
 /// Standalone modal wrapper around [`show_overwrite_confirm_body`].
@@ -410,8 +443,8 @@ pub fn show_overwrite_confirm_modal(
     match show_modal_window(
         ctx,
         theme,
-        ModalConfig::blocking("Replace file", WIDTH_OVERWRITE_CONFIRM),
-        |ui, just_opened| show_overwrite_confirm_body(ui, ctx, theme, path, just_opened),
+        ModalConfig::blocking("Replace file", WIDTH_OVERWRITE_CONFIRM).track_just_opened(false),
+        |ui, _| show_overwrite_confirm_body(ui, theme, path),
     ) {
         ModalWindowResult::Escaped => Some(ConfirmAction::Cancel),
         ModalWindowResult::Body(action) => action,
@@ -430,16 +463,7 @@ pub fn show_confirm_delete_body(
     heading(ui, theme, title);
     body_label(ui, theme, message);
     ui.add_space(12.0);
-    let mut action = None;
-    right_aligned_row(ui, |ui| {
-        if action_button(ui, theme, confirm_label, ButtonKind::Danger) {
-            action = Some(ConfirmAction::Confirm);
-        }
-        if action.is_none() && action_button(ui, theme, "Cancel", ButtonKind::Secondary) {
-            action = Some(ConfirmAction::Cancel);
-        }
-    });
-    action
+    confirm_cancel_row(ui, theme, false, confirm_label, ButtonKind::Danger, false)
 }
 
 /// Standalone modal wrapper around [`show_confirm_delete_body`].
@@ -462,7 +486,7 @@ pub fn show_confirm_delete_modal(
 }
 
 /// One recoverable document entry displayed in [`show_crash_recovery_body`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CrashRecoveryItem<'a> {
     pub title: &'a str,
     pub path: Option<&'a Path>,
@@ -507,7 +531,10 @@ pub fn show_crash_recovery_body(
                     if entries.is_empty() {
                         muted_label(ui, theme, "No recoverable tabs.");
                     }
-                    for item in entries {
+                    for (idx, item) in entries.iter().enumerate() {
+                        if idx > 0 {
+                            ui.add_space(6.0);
+                        }
                         let title = if item.title.trim().is_empty() {
                             "Untitled"
                         } else {
@@ -517,17 +544,17 @@ pub fn show_crash_recovery_body(
                         if let Some(path) = item.path {
                             muted_label(ui, theme, path.display().to_string());
                         }
-                        ui.add_space(6.0);
                     }
                 });
         });
     ui.add_space(12.0);
     let mut action = None;
     right_aligned_row(ui, |ui| {
-        if action_button(ui, theme, "Recover Tabs", ButtonKind::Primary) {
+        let recover_clicked = action_button(ui, theme, "Recover Tabs", ButtonKind::Primary);
+        let discard_clicked = action_button(ui, theme, "Discard All", ButtonKind::Danger);
+        if recover_clicked {
             action = Some(CrashRecoveryAction::RecoverTabs);
-        }
-        if action.is_none() && action_button(ui, theme, "Discard All", ButtonKind::Danger) {
+        } else if discard_clicked {
             action = Some(CrashRecoveryAction::DiscardAll);
         }
     });
@@ -555,19 +582,21 @@ pub fn show_crash_recovery_modal(
 }
 
 /// Release metadata rendered by [`show_update_dialog_body`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UpdateDialogSummary<'a> {
     pub version: &'a str,
     pub tag_name: &'a str,
     pub release_page_url: &'a str,
 }
 
-/// View model for the canonical Wooly "Updates" dialog (`width = WIDTH_UPDATE = 320`).
-#[derive(Clone, Copy, Debug)]
+/// View model for the canonical Wooly "Updates" dialog (`width = WIDTH_UPDATE = 380`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UpdateDialogView<'a> {
     Checking,
     UpToDate { current_version: &'a str },
     Available(UpdateDialogSummary<'a>),
+    ManualAvailable(UpdateDialogSummary<'a>),
     Downloading { version: &'a str },
     Error(&'a str),
 }
@@ -587,11 +616,12 @@ pub enum UpdateDialogAction {
     Close,
 }
 
-/// Body for the canonical Wooly "Updates" dialog (`width = WIDTH_UPDATE = 320`).
+/// Body for the canonical Wooly "Updates" dialog (`width = WIDTH_UPDATE = 380`).
 pub fn show_update_dialog_body(
     ui: &mut Ui,
     theme: &ThemeColors,
     view: UpdateDialogView<'_>,
+    just_opened: bool,
 ) -> Option<UpdateDialogAction> {
     heading(ui, theme, "Updates");
     let mut action = None;
@@ -610,7 +640,9 @@ pub fn show_update_dialog_body(
             );
             ui.add_space(12.0);
             right_aligned_row(ui, |ui| {
-                if action_button(ui, theme, "Close", ButtonKind::Primary) {
+                if action_button(ui, theme, "Close", ButtonKind::Primary)
+                    || enter_pressed(ui.ctx(), just_opened)
+                {
                     action = Some(UpdateDialogAction::Close);
                 }
             });
@@ -629,15 +661,41 @@ pub fn show_update_dialog_body(
             muted_label(ui, theme, "Downloads are verified with SHA-256.");
             ui.add_space(12.0);
             right_aligned_row(ui, |ui| {
-                if action_button(ui, theme, "Download & Install", ButtonKind::Primary) {
+                let dl_clicked = action_button(ui, theme, "Download & Install", ButtonKind::Primary);
+                let view_clicked = hover_tooltip(
+                    action_button_response(ui, theme, "View Release", ButtonKind::Secondary),
+                    info.release_page_url,
+                )
+                .clicked();
+                let later_clicked = action_button(ui, theme, "Later", ButtonKind::Secondary);
+                if dl_clicked {
                     action = Some(UpdateDialogAction::DownloadAndInstall);
-                }
-                if action.is_none()
-                    && action_button(ui, theme, "View Release", ButtonKind::Secondary)
-                {
+                } else if view_clicked {
                     action = Some(UpdateDialogAction::ViewRelease);
+                } else if later_clicked {
+                    action = Some(UpdateDialogAction::Close);
                 }
-                if action.is_none() && action_button(ui, theme, "Later", ButtonKind::Secondary) {
+            });
+        }
+        UpdateDialogView::ManualAvailable(info) => {
+            body_label(ui, theme, format!("Version {} is available.", info.version));
+            ui.add_space(4.0);
+            muted_label(
+                ui,
+                theme,
+                "Automatic updates are not available on this platform — download the latest release manually.",
+            );
+            ui.add_space(12.0);
+            right_aligned_row(ui, |ui| {
+                let view_clicked = hover_tooltip(
+                    action_button_response(ui, theme, "View Release", ButtonKind::Primary),
+                    info.release_page_url,
+                )
+                .clicked();
+                let later_clicked = action_button(ui, theme, "Later", ButtonKind::Secondary);
+                if view_clicked {
+                    action = Some(UpdateDialogAction::ViewRelease);
+                } else if later_clicked {
                     action = Some(UpdateDialogAction::Close);
                 }
             });
@@ -649,10 +707,18 @@ pub fn show_update_dialog_body(
             });
         }
         UpdateDialogView::Error(message) => {
-            error_label(ui, theme, message);
+            egui::ScrollArea::vertical()
+                .id_salt("wooly_update_error_scroll")
+                .max_height(260.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    error_label(ui, theme, message);
+                });
             ui.add_space(12.0);
             right_aligned_row(ui, |ui| {
-                if action_button(ui, theme, "Close", ButtonKind::Primary) {
+                if action_button(ui, theme, "Close", ButtonKind::Primary)
+                    || enter_pressed(ui.ctx(), just_opened)
+                {
                     action = Some(UpdateDialogAction::Close);
                 }
             });
@@ -667,21 +733,23 @@ pub fn show_update_dialog_modal(
     theme: &ThemeColors,
     view: UpdateDialogView<'_>,
 ) -> Option<UpdateDialogAction> {
-    match show_modal_window(
+    let action = match show_modal_window(
         ctx,
         theme,
-        ModalConfig::blocking("Updates", WIDTH_UPDATE)
-            .blocks_escape(view.blocks_escape())
-            .track_just_opened(false),
-        |ui, _| show_update_dialog_body(ui, theme, view),
+        ModalConfig::blocking("Updates", WIDTH_UPDATE).blocks_escape(view.blocks_escape()),
+        |ui, just_opened| show_update_dialog_body(ui, theme, view, just_opened),
     ) {
         ModalWindowResult::Escaped => Some(UpdateDialogAction::Close),
         ModalWindowResult::Body(action) => action,
+    };
+    if action == Some(UpdateDialogAction::Close) {
+        reset_modal_open_state(ctx, "Updates");
     }
+    action
 }
 
 /// One group of keyboard shortcuts for [`show_shortcuts_reference_list`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShortcutGroup<'a> {
     pub title: &'a str,
     pub items: &'a [(&'a str, &'a str)],
@@ -724,7 +792,6 @@ pub fn show_shortcuts_reference_list(
 /// Returns `true` when closed.
 pub fn show_shortcuts_dialog_body(
     ui: &mut Ui,
-    ctx: &egui::Context,
     theme: &ThemeColors,
     title: &str,
     groups: &[ShortcutGroup<'_>],
@@ -742,7 +809,7 @@ pub fn show_shortcuts_dialog_body(
     let mut closed = false;
     right_aligned_row(ui, |ui| {
         if action_button(ui, theme, "Close", ButtonKind::Primary)
-            || enter_pressed(ctx, just_opened)
+            || enter_pressed(ui.ctx(), just_opened)
         {
             closed = true;
         }
@@ -757,19 +824,23 @@ pub fn show_shortcuts_dialog_modal(
     title: &str,
     groups: &[ShortcutGroup<'_>],
 ) -> bool {
-    match show_modal_window(
+    let closed = match show_modal_window(
         ctx,
         theme,
         ModalConfig::blocking(title, WIDTH_SHORTCUTS),
-        |ui, just_opened| show_shortcuts_dialog_body(ui, ctx, theme, title, groups, just_opened),
+        |ui, just_opened| show_shortcuts_dialog_body(ui, theme, title, groups, just_opened),
     ) {
         ModalWindowResult::Escaped => true,
         ModalWindowResult::Body(closed) => closed,
+    };
+    if closed {
+        reset_modal_open_state(ctx, title);
     }
+    closed
 }
 
 /// Application metadata rendered by [`show_about_body`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AboutInfo<'a> {
     pub app_name: &'a str,
     pub version: &'a str,
@@ -782,7 +853,6 @@ pub struct AboutInfo<'a> {
 /// Returns `true` when closed.
 pub fn show_about_body(
     ui: &mut Ui,
-    ctx: &egui::Context,
     theme: &ThemeColors,
     info: &AboutInfo<'_>,
     just_opened: bool,
@@ -839,7 +909,7 @@ pub fn show_about_body(
     let mut closed = false;
     right_aligned_row(ui, |ui| {
         if action_button(ui, theme, "Close", ButtonKind::Primary)
-            || enter_pressed(ctx, just_opened)
+            || enter_pressed(ui.ctx(), just_opened)
         {
             closed = true;
         }
@@ -849,13 +919,148 @@ pub fn show_about_body(
 
 /// Standalone modal wrapper around [`show_about_body`].
 pub fn show_about_modal(ctx: &egui::Context, theme: &ThemeColors, info: &AboutInfo<'_>) -> bool {
-    match show_modal_window(
+    let closed = match show_modal_window(
         ctx,
         theme,
         ModalConfig::blocking("About", WIDTH_ABOUT),
-        |ui, just_opened| show_about_body(ui, ctx, theme, info, just_opened),
+        |ui, just_opened| show_about_body(ui, theme, info, just_opened),
     ) {
         ModalWindowResult::Escaped => true,
         ModalWindowResult::Body(closed) => closed,
+    };
+    if closed {
+        reset_modal_open_state(ctx, "About");
+    }
+    closed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn just_opened_survives_multi_pass_discard_on_opening_frame() {
+        let ctx = egui::Context::default();
+        let theme = ThemeColors::dark();
+        let mut observed = Vec::new();
+        let mut requested_discard = false;
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = show_modal_window(
+                ui.ctx(),
+                &theme,
+                ModalConfig::blocking("MultiPassTest", WIDTH_ALERT),
+                |ui, just_opened| {
+                    observed.push(just_opened);
+                    if !requested_discard {
+                        requested_discard = true;
+                        ui.ctx().request_discard("test multi-pass");
+                    }
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(observed.len() >= 2, "expected multiple passes, got {observed:?}");
+        assert!(
+            observed.iter().all(|&j| j),
+            "just_opened must stay true across all passes of the opening frame: {observed:?}"
+        );
+
+        // Next frame should see just_opened == false.
+        let mut next_frame = true;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = show_modal_window(
+                ui.ctx(),
+                &theme,
+                ModalConfig::blocking("MultiPassTest", WIDTH_ALERT),
+                |_ui, just_opened| {
+                    next_frame = just_opened;
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(!next_frame);
+    }
+
+    #[test]
+    fn concurrent_floating_and_blocking_modals_track_just_opened_independently() {
+        let ctx = egui::Context::default();
+        let theme = ThemeColors::dark();
+
+        // Frame 1: floating modal opens.
+        let mut floating_just = false;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = show_modal_window(
+                ui.ctx(),
+                &theme,
+                ModalConfig::floating("Brush", 260.0, Pos2::new(20.0, 20.0)),
+                |_ui, just| floating_just = just,
+            );
+        });
+        out.textures_delta.clear();
+        assert!(floating_just);
+
+        // Frame 2: floating modal continues (just_opened == false) while blocking modal opens (just_opened == true).
+        let mut blocking_just = false;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = show_modal_window(
+                ui.ctx(),
+                &theme,
+                ModalConfig::floating("Brush", 260.0, Pos2::new(20.0, 20.0)),
+                |_ui, just| floating_just = just,
+            );
+            let _ = show_modal_window(
+                ui.ctx(),
+                &theme,
+                ModalConfig::blocking("Alert", WIDTH_ALERT),
+                |_ui, just| blocking_just = just,
+            );
+        });
+        out.textures_delta.clear();
+        assert!(!floating_just);
+        assert!(blocking_just);
+
+        // Resetting "Alert" forces consecutive re-open on Frame 3 to be just_opened == true.
+        reset_modal_open_state(&ctx, "Alert");
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = show_modal_window(
+                ui.ctx(),
+                &theme,
+                ModalConfig::blocking("Alert", WIDTH_ALERT),
+                |_ui, just| blocking_just = just,
+            );
+        });
+        out.textures_delta.clear();
+        assert!(blocking_just);
+    }
+
+    #[test]
+    fn narrow_viewport_clamps_modal_width() {
+        let ctx = egui::Context::default();
+        let theme = ThemeColors::dark();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0));
+        let mut measured_max_w = 0.0;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = show_modal_window(
+                    ui.ctx(),
+                    &theme,
+                    ModalConfig::blocking("WideModal", WIDTH_SHORTCUTS),
+                    |ui, _| {
+                        measured_max_w = ui.max_rect().width();
+                    },
+                );
+            },
+        );
+        out.textures_delta.clear();
+        // (300 - 48).max(200) = 252.
+        assert!(
+            measured_max_w <= 253.0,
+            "expected modal width clamped near 252px on 300px viewport, got {measured_max_w}"
+        );
     }
 }

@@ -23,9 +23,13 @@ use tar::Archive;
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HTTP_METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_ASSET_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_UPDATE_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
 const MAX_CHECKSUM_BYTES: u64 = 64 * 1024;
+const MAX_REDIRECTS: usize = 5;
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 const MAX_EXTRACTED_BINARY_BYTES: u64 = 300 * 1024 * 1024;
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
 #[cfg(any(windows, test))]
 const WINDOWS_WAIT_RETRIES: u32 = 60;
@@ -109,8 +113,16 @@ pub struct UpdateInfo {
 
 /// Outcome of comparing this build to GitHub's latest release.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UpdateCheckResult {
     UpdateAvailable(UpdateInfo),
+    /// A newer release exists, but automatic self-update is unsupported on this platform
+    /// or no matching self-update asset is published for this target.
+    ManualUpdateAvailable {
+        version: Version,
+        tag_name: String,
+        release_page_url: String,
+    },
     /// This build matches or is newer than the latest GitHub release tag.
     UpToDate {
         /// Installed package semver (`config.current_version`).
@@ -120,8 +132,8 @@ pub enum UpdateCheckResult {
 
 /// Result of staging a downloaded update. The UI thread should persist settings and exit
 /// (or spawn a relaunch helper, then exit) rather than having the updater kill the process.
-#[derive(Debug)]
-#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UpdateApplyResult {
     /// New binary is in place. Caller should save settings, spawn a relaunch helper, and exit.
     ReadyToRelaunch { exe: PathBuf, args: Vec<OsString> },
@@ -163,7 +175,7 @@ fn asset_matches_version(asset_name: &str, version: &Version) -> bool {
     asset_name.contains(&format!("-{version}-"))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), test))]
 fn os_release_is_arch_like(text: &str) -> bool {
     let mut id = "";
     let mut id_like = "";
@@ -181,11 +193,29 @@ fn os_release_is_arch_like(text: &str) -> bool {
             .any(|part| part.eq_ignore_ascii_case("arch"))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn linux_asset_compatible() -> bool {
     std::fs::read_to_string("/etc/os-release")
         .map(|text| os_release_is_arch_like(&text))
         .unwrap_or(false)
+}
+
+fn platform_supports_self_update() -> bool {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        linux_asset_compatible()
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        true
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
+    {
+        false
+    }
 }
 
 fn pick_checksum_asset<'a>(assets: &'a [GhAsset], asset_name: &str) -> Option<&'a GhAsset> {
@@ -205,23 +235,78 @@ fn pick_checksum_asset<'a>(assets: &'a [GhAsset], asset_name: &str) -> Option<&'
     fallback
 }
 
-/// `GET /repos/{repo_slug}/releases/latest`. Returns `Ok(None)` when unsupported or a newer
-/// release exists but has no asset for this platform.
+fn classify_release(
+    config: &UpdateConfig,
+    release: GhRelease,
+    can_self_update: bool,
+) -> Result<UpdateCheckResult> {
+    let remote_ver = parse_release_version(&release.tag_name)?;
+    let current = config.current_version.clone();
+    if remote_ver <= current {
+        return Ok(UpdateCheckResult::UpToDate { version: current });
+    }
+
+    let asset = if can_self_update {
+        pick_asset(&release.assets)
+    } else {
+        None
+    };
+
+    let Some(asset) = asset else {
+        return Ok(UpdateCheckResult::ManualUpdateAvailable {
+            version: remote_ver,
+            tag_name: release.tag_name,
+            release_page_url: release.html_url,
+        });
+    };
+
+    if !asset_matches_version(&asset.name, &remote_ver) {
+        bail!(
+            "release {} asset {:?} does not match the release version",
+            release.tag_name,
+            asset.name
+        );
+    }
+    if !allowed_external_url(&asset.browser_download_url) {
+        bail!(
+            "release {} asset {:?} has non-HTTPS download URL: {:?}",
+            release.tag_name,
+            asset.name,
+            asset.browser_download_url
+        );
+    }
+    let checksum_url = pick_checksum_asset(&release.assets, &asset.name)
+        .map(|a| a.browser_download_url.clone())
+        .with_context(|| {
+            format!(
+                "release {} has no SHA-256 checksum asset for {}",
+                release.tag_name, asset.name
+            )
+        })?;
+    if !allowed_external_url(&checksum_url) {
+        bail!(
+            "release {} checksum asset for {} has non-HTTPS download URL: {:?}",
+            release.tag_name,
+            asset.name,
+            checksum_url
+        );
+    }
+
+    Ok(UpdateCheckResult::UpdateAvailable(UpdateInfo {
+        version: remote_ver,
+        tag_name: release.tag_name,
+        release_page_url: release.html_url,
+        download_url: asset.browser_download_url.clone(),
+        asset_name: asset.name.clone(),
+        checksum_url: Some(checksum_url),
+    }))
+}
+
+/// `GET /repos/{repo_slug}/releases/latest` and compare the published semver against
+/// `config.current_version`. Returns [`UpdateCheckResult::ManualUpdateAvailable`] when a
+/// newer release exists but self-update is unsupported on this platform or no matching
+/// release asset is available.
 pub fn check_for_update(config: &UpdateConfig) -> Result<Option<UpdateCheckResult>> {
-    #[cfg(not(any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )))]
-    {
-        let _ = config;
-        return Ok(None);
-    }
-
-    #[cfg(target_os = "linux")]
-    if !linux_asset_compatible() {
-        return Ok(None);
-    }
-
     let url = format!(
         "https://api.github.com/repos/{}/releases/latest",
         config.repo_slug
@@ -236,53 +321,35 @@ pub fn check_for_update(config: &UpdateConfig) -> Result<Option<UpdateCheckResul
         .build()
         .call()
         .context("GitHub API request failed")?;
-    let body = response
-        .body_mut()
-        .read_to_vec()
-        .context("read GitHub release JSON")?;
+    let content_length = content_length_header(&response);
+    if let Some(n) = content_length {
+        if n > MAX_METADATA_BYTES {
+            bail!(
+                "GitHub release metadata Content-Length {n} exceeds size cap of {MAX_METADATA_BYTES} bytes"
+            );
+        }
+    }
+    let body = read_with_size_cap(
+        response.body_mut().as_reader(),
+        MAX_METADATA_BYTES,
+        content_length,
+    )
+    .context("read GitHub release JSON")?;
     let release: GhRelease = serde_json::from_slice(&body).context("parse GitHub release JSON")?;
 
-    let remote_ver = parse_release_version(&release.tag_name)?;
-    let current = config.current_version.clone();
-    if remote_ver <= current {
-        return Ok(Some(UpdateCheckResult::UpToDate { version: current }));
-    }
-
-    let Some(asset) = pick_asset(&release.assets) else {
-        return Ok(None);
-    };
-    if !asset_matches_version(&asset.name, &remote_ver) {
-        bail!(
-            "release {} asset {:?} does not match the release version",
-            release.tag_name,
-            asset.name
-        );
-    }
-    let checksum_url = pick_checksum_asset(&release.assets, &asset.name)
-        .map(|a| a.browser_download_url.clone())
-        .with_context(|| {
-            format!(
-                "release {} has no SHA-256 checksum asset for {}",
-                release.tag_name, asset.name
-            )
-        })?;
-
-    Ok(Some(UpdateCheckResult::UpdateAvailable(UpdateInfo {
-        version: remote_ver,
-        tag_name: release.tag_name.clone(),
-        release_page_url: release.html_url,
-        download_url: asset.browser_download_url.clone(),
-        asset_name: asset.name.clone(),
-        checksum_url: Some(checksum_url),
-    })))
+    Ok(Some(classify_release(
+        config,
+        release,
+        platform_supports_self_update(),
+    )?))
 }
 
 fn http_agent() -> &'static ureq::Agent {
     static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
-                .proxy(None)
-                .max_redirects(5)
+                .https_only(true)
+                .max_redirects(MAX_REDIRECTS as u32)
                 .timeout_connect(Some(HTTP_CONNECT_TIMEOUT))
                 .timeout_global(Some(HTTP_ASSET_TIMEOUT))
                 .user_agent(concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION")))
@@ -290,6 +357,14 @@ fn http_agent() -> &'static ureq::Agent {
         )
     });
     &AGENT
+}
+
+fn content_length_header<T>(response: &ureq::http::Response<T>) -> Option<u64> {
+    response
+        .headers()
+        .get("Content-Length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
 }
 
 fn read_with_size_cap(mut reader: impl Read, cap: u64, hint: Option<u64>) -> Result<Vec<u8>> {
@@ -305,19 +380,166 @@ fn read_with_size_cap(mut reader: impl Read, cap: u64, hint: Option<u64>) -> Res
     Ok(buf)
 }
 
-fn download_bytes(url: &str, user_agent: &str) -> Result<Vec<u8>> {
-    download_bytes_capped(url, user_agent, MAX_UPDATE_DOWNLOAD_BYTES, HTTP_ASSET_TIMEOUT)
+#[derive(Clone, Copy)]
+enum HttpsPolicy {
+    /// Enforce `https://` on the initial URL and every redirect target.
+    EnforceAll,
+    /// Allow loopback `http://` for unit tests (still blocks `https://` -> `http://` downgrades).
+    #[cfg(test)]
+    AllowHttpForTest,
+    /// Allow loopback `http://` on the initial URL, but require `https://` on all redirects.
+    #[cfg(test)]
+    EnforceRedirectsForTest,
 }
 
-fn download_bytes_capped(
+impl HttpsPolicy {
+    fn require_https_initial(self) -> bool {
+        matches!(self, Self::EnforceAll)
+    }
+
+    fn require_https_redirects(self) -> bool {
+        match self {
+            Self::EnforceAll => true,
+            #[cfg(test)]
+            Self::EnforceRedirectsForTest => true,
+            #[cfg(test)]
+            Self::AllowHttpForTest => false,
+        }
+    }
+}
+
+fn is_redirect_status(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+fn has_uri_scheme(s: &str) -> Option<&str> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
+        return None;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b':' {
+            return Some(&s[..i]);
+        }
+        if !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
+            return None;
+        }
+    }
+    None
+}
+
+fn normalize_url_path(path: &str) -> String {
+    let trailing_slash = path.ends_with('/') || path.ends_with("/.") || path.ends_with("/..");
+    let mut segments: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            other => segments.push(other),
+        }
+    }
+    let mut out = String::from("/");
+    out.push_str(&segments.join("/"));
+    if trailing_slash && !out.ends_with('/') {
+        out.push('/');
+    }
+    out
+}
+
+fn resolve_redirect_url(current_url: &str, location: &str, require_https: bool) -> Result<String> {
+    let location = location.trim();
+    if location.is_empty() || location.bytes().any(|b| b.is_ascii_control()) {
+        bail!("redirect response has invalid Location header");
+    }
+    let location = location.split('#').next().unwrap_or(location);
+    if location.is_empty() {
+        bail!("redirect response has empty Location target");
+    }
+
+    let base: ureq::http::Uri = current_url
+        .parse()
+        .with_context(|| format!("invalid current download URL {current_url:?}"))?;
+    let base_scheme = base
+        .scheme_str()
+        .context("current download URL missing scheme")?;
+    let base_authority = base
+        .authority()
+        .context("current download URL missing authority")?
+        .as_str();
+    let enforce_https = require_https || base_scheme.eq_ignore_ascii_case("https");
+
+    let resolved = if let Some(scheme) = has_uri_scheme(location) {
+        let rest = &location[scheme.len()..];
+        if !rest.starts_with("://") {
+            bail!("refusing unsupported redirect URL: {location:?}");
+        }
+        let lower_scheme = scheme.to_ascii_lowercase();
+        if enforce_https {
+            if lower_scheme != "https" {
+                bail!("refusing non-HTTPS redirect target: {location:?}");
+            }
+        } else if lower_scheme != "https" && lower_scheme != "http" {
+            bail!("refusing unsupported redirect scheme in {location:?}");
+        }
+        format!("{lower_scheme}{rest}")
+    } else if location.starts_with("//") {
+        format!("{base_scheme}:{location}")
+    } else if location.starts_with('/') {
+        format!("{base_scheme}://{base_authority}{location}")
+    } else if location.starts_with('?') {
+        format!("{base_scheme}://{base_authority}{}{location}", base.path())
+    } else {
+        let base_path = base.path();
+        let dir_prefix = match base_path.rfind('/') {
+            Some(idx) => &base_path[..=idx],
+            None => "/",
+        };
+        let (rel_path, query) = match location.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (location, None),
+        };
+        let merged = normalize_url_path(&format!("{dir_prefix}{rel_path}"));
+        match query {
+            Some(q) => format!("{base_scheme}://{base_authority}{merged}?{q}"),
+            None => format!("{base_scheme}://{base_authority}{merged}"),
+        }
+    };
+
+    let parsed: ureq::http::Uri = resolved
+        .parse()
+        .with_context(|| format!("invalid redirect target URL {resolved:?}"))?;
+    if parsed.scheme_str().is_none() || parsed.authority().is_none_or(|a| a.host().is_empty()) {
+        bail!("redirect target URL missing host: {resolved:?}");
+    }
+    if enforce_https && !allowed_external_url(&resolved) {
+        bail!("refusing non-HTTPS redirect target: {resolved:?}");
+    }
+    Ok(resolved)
+}
+
+fn download_bytes(url: &str, user_agent: &str) -> Result<Vec<u8>> {
+    download_bytes_https(url, user_agent, MAX_UPDATE_DOWNLOAD_BYTES, HTTP_ASSET_TIMEOUT)
+}
+
+fn download_bytes_https(
     url: &str,
     user_agent: &str,
     cap: u64,
     timeout: Duration,
 ) -> Result<Vec<u8>> {
-    download_bytes_capped_with_agent(http_agent(), url, user_agent, cap, timeout)
+    download_bytes_with_policy(
+        http_agent(),
+        url,
+        user_agent,
+        cap,
+        timeout,
+        HttpsPolicy::EnforceAll,
+    )
 }
 
+#[cfg(test)]
 fn download_bytes_capped_with_agent(
     agent: &ureq::Agent,
     url: &str,
@@ -325,26 +547,78 @@ fn download_bytes_capped_with_agent(
     cap: u64,
     timeout: Duration,
 ) -> Result<Vec<u8>> {
-    let mut response = agent
-        .get(url)
-        .header("User-Agent", user_agent)
-        .header("Accept", "application/octet-stream")
-        .config()
-        .timeout_global(Some(timeout))
-        .build()
-        .call()
-        .context("download release asset")?;
-    let content_length = response
-        .headers()
-        .get("Content-Length")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
-    if let Some(n) = content_length {
-        if n > cap {
-            bail!("release asset Content-Length {n} exceeds download size cap of {cap} bytes");
-        }
+    download_bytes_with_policy(
+        agent,
+        url,
+        user_agent,
+        cap,
+        timeout,
+        HttpsPolicy::AllowHttpForTest,
+    )
+}
+
+fn download_bytes_with_policy(
+    agent: &ureq::Agent,
+    url: &str,
+    user_agent: &str,
+    cap: u64,
+    timeout: Duration,
+    policy: HttpsPolicy,
+) -> Result<Vec<u8>> {
+    if policy.require_https_initial() && !allowed_external_url(url) {
+        bail!("refusing non-HTTPS download URL: {url:?}");
     }
-    read_with_size_cap(response.body_mut().as_reader(), cap, content_length)
+    let deadline = std::time::Instant::now() + timeout;
+    let mut current_url = url.to_string();
+
+    for redirect_count in 0..=MAX_REDIRECTS {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .context("download timed out")?;
+        let mut response = agent
+            .get(&current_url)
+            .header("User-Agent", user_agent)
+            .header("Accept", "application/octet-stream")
+            .config()
+            .max_redirects(0)
+            .timeout_global(Some(remaining))
+            .build()
+            .call()
+            .context("download release asset")?;
+
+        let status = response.status().as_u16();
+        if is_redirect_status(status) {
+            if redirect_count >= MAX_REDIRECTS {
+                bail!("download exceeded maximum of {MAX_REDIRECTS} redirects");
+            }
+            let location = response
+                .headers()
+                .get("Location")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .context("redirect response missing Location header")?;
+            current_url =
+                resolve_redirect_url(&current_url, location, policy.require_https_redirects())?;
+            drop(response);
+            continue;
+        }
+
+        if !(200..300).contains(&status) {
+            bail!("unexpected HTTP status {status} downloading release asset");
+        }
+
+        let content_length = content_length_header(&response);
+        if let Some(n) = content_length {
+            if n > cap {
+                bail!("release asset Content-Length {n} exceeds download size cap of {cap} bytes");
+            }
+        }
+        return read_with_size_cap(response.body_mut().as_reader(), cap, content_length);
+    }
+
+    bail!("download exceeded maximum of {MAX_REDIRECTS} redirects")
 }
 
 fn sha256_bytes(data: &[u8]) -> [u8; 32] {
@@ -651,6 +925,51 @@ fn sync_staged_binary(staged: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn ensure_install_dir_writable(current_exe: &Path) -> Result<()> {
+    let parent = current_exe
+        .parent()
+        .context("current executable has no parent directory")?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    for attempt in 0..32u32 {
+        let probe = parent.join(format!(".wooly-update-probe-{pid}-{nanos}-{attempt}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(file) => {
+                drop(file);
+                let _ = std::fs::remove_file(&probe);
+                return Ok(());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                bail!(
+                    "Cannot self-update: install directory {} is not writable (update via your package manager or download manually).",
+                    parent.display()
+                );
+            }
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "Cannot self-update: install directory {} is not writable (update via your package manager or download manually).",
+                        parent.display()
+                    )
+                });
+            }
+        }
+    }
+    bail!(
+        "Cannot self-update: could not probe install directory {} for write access",
+        parent.display()
+    );
+}
+
 #[cfg(target_os = "linux")]
 fn stage_and_activate_linux_binary(
     bin_name: &str,
@@ -711,13 +1030,10 @@ fn windows_updater_script(
          if not errorlevel 1 goto ok\r\n\
          echo %DATE% %TIME% Update failed: could not replace \"{cur_s}\" with \"{new_s}\" > \"%TEMP%\\{log_s}\"\r\n\
          start \"\" \"{cur_s}\"\r\n\
-         del \"%~f0\"\r\n\
-         rmdir /s /q \"{tmp_s}\" 2>nul\r\n\
-         exit /b 1\r\n\
+         rmdir /s /q \"{tmp_s}\" 2>nul & del \"%~f0\" & exit /b 1\r\n\
          :ok\r\n\
          start \"\" \"{cur_s}\"\r\n\
-         del \"%~f0\"\r\n\
-         rmdir /s /q \"{tmp_s}\" 2>nul\r\n"
+         rmdir /s /q \"{tmp_s}\" 2>nul & del \"%~f0\"\r\n"
     ))
 }
 
@@ -742,7 +1058,7 @@ const RELAUNCH_DELAY_SECS: &str = "0.5";
 
 #[cfg(unix)]
 fn relaunch_helper_script(sleep_secs: &str) -> String {
-    format!(r#"sleep {sleep_secs}; log="$1"; shift; exec "$@" 2>>"$log""#)
+    format!(r#"sleep {sleep_secs} 2>/dev/null || sleep 1; log="$1"; shift; exec "$@" >"$log" 2>&1"#)
 }
 
 #[cfg(unix)]
@@ -800,6 +1116,35 @@ pub fn spawn_relaunch_helper(config: &UpdateConfig, exe: &Path, args: &[OsString
     }
 }
 
+#[cfg(any(windows, test))]
+fn write_unique_windows_updater_bat(
+    dir: &Path,
+    app_slug: &str,
+    pid: u32,
+    nanos: u128,
+    script: &str,
+) -> Result<PathBuf> {
+    for attempt in 0..32u32 {
+        let bat = dir.join(format!("{app_slug}-self-update-{pid}-{nanos}-{attempt}.bat"));
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&bat)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err).context("write updater script"),
+        };
+        if let Err(err) = std::io::Write::write_all(&mut file, script.as_bytes()) {
+            drop(file);
+            let _ = std::fs::remove_file(&bat);
+            return Err(err).context("write updater script");
+        }
+        return Ok(bat);
+    }
+    bail!("could not create a unique updater script")
+}
+
 #[cfg(windows)]
 fn spawn_windows_updater(
     config: &UpdateConfig,
@@ -811,32 +1156,25 @@ fn spawn_windows_updater(
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+    let pid = std::process::id();
     let script = windows_updater_script(
         &config.windows_update_log_name(),
         &new_exe.to_string_lossy(),
         &current_exe.to_string_lossy(),
-        std::process::id(),
+        pid,
         &tmp_dir.to_string_lossy(),
     )?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let bat = std::env::temp_dir().join(format!(
-        "{}-self-update-{}-{nanos}.bat",
-        config.app_slug,
-        std::process::id()
-    ));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&bat)
-        .context("write updater script")?;
-    if let Err(err) = std::io::Write::write_all(&mut file, script.as_bytes()) {
-        let _ = std::fs::remove_file(&bat);
-        return Err(err).context("write updater script");
-    }
-    drop(file);
+    let bat = write_unique_windows_updater_bat(
+        &std::env::temp_dir(),
+        &config.app_slug,
+        pid,
+        nanos,
+        &script,
+    )?;
     if let Err(err) = Command::new(std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into()))
         .arg("/C")
         .arg(&bat)
@@ -923,18 +1261,30 @@ pub fn download_and_apply(config: &UpdateConfig, info: &UpdateInfo) -> Result<Up
     let checksum_url = info.checksum_url.as_deref().context(
         "release has no SHA-256 checksum asset; refusing to install an unverified update",
     )?;
+    if !allowed_external_url(&info.download_url) {
+        bail!(
+            "refusing non-HTTPS release download URL: {:?}",
+            info.download_url
+        );
+    }
+    if !allowed_external_url(checksum_url) {
+        bail!("refusing non-HTTPS release checksum URL: {checksum_url:?}");
+    }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     bail!("self-update is only supported on Linux and Windows x86_64");
+
+    let current = std::env::current_exe().context("current_exe")?;
+    #[cfg(target_os = "linux")]
+    ensure_install_dir_writable(&current)?;
 
     let ua = config.user_agent();
     let bytes = download_bytes(&info.download_url, &ua)?;
     let checksum_bytes =
-        download_bytes_capped(checksum_url, &ua, MAX_CHECKSUM_BYTES, HTTP_METADATA_TIMEOUT)
+        download_bytes_https(checksum_url, &ua, MAX_CHECKSUM_BYTES, HTTP_METADATA_TIMEOUT)
             .context("download release checksum")?;
     let checksum_text =
         std::str::from_utf8(&checksum_bytes).context("parse release checksum as UTF-8")?;
     verify_download_sha256(&bytes, checksum_text, &info.asset_name)?;
-    let current = std::env::current_exe().context("current_exe")?;
 
     #[cfg(target_os = "linux")]
     {
@@ -1262,19 +1612,56 @@ mod tests {
     }
 
     #[test]
-    fn windows_bat_escapes_percent_and_uses_app_log_name() {
+    fn windows_bat_escapes_percent_uses_app_log_and_cleans_tmp_before_self_delete() {
+        let tmp_dir = r"C:\Temp\wooly-docs-update-1-2";
         let script = windows_updater_script(
             "wooly-docs-update.log",
             r"C:\Temp\100%done\wooly-docs.exe",
             r"C:\Apps\wooly & docs\wooly-docs.exe",
             4242,
-            r"C:\Temp\wooly-docs-update-1-2",
+            tmp_dir,
         )
         .unwrap();
         assert!(script.contains(r"C:\Temp\100%%done\wooly-docs.exe"));
         assert!(script.contains("PID eq 4242"));
         assert!(script.contains("wooly-docs-update.log"));
+
+        let expected_cleanup = format!("rmdir /s /q \"{tmp_dir}\" 2>nul & del \"%~f0\"");
+        let (err_branch, ok_branch) = script.split_once(":ok\r\n").expect("has :ok label");
+        for branch in [err_branch, ok_branch] {
+            let line = branch
+                .lines()
+                .find(|l| l.contains(&expected_cleanup))
+                .expect("branch chains rmdir before del on one line");
+            let rmdir_idx = line.find("rmdir /s /q").unwrap();
+            let del_idx = line.find("del \"%~f0\"").unwrap();
+            assert!(rmdir_idx < del_idx);
+        }
+
         assert!(windows_updater_script("a.log", "bad\"path.exe", "ok.exe", 1, "tmp").is_err());
+    }
+
+    #[test]
+    fn write_unique_windows_updater_bat_retries_on_collision() {
+        let temp_dir = create_private_temp_dir("wooly-paint").unwrap();
+        std::fs::write(
+            temp_dir.path().join("wooly-paint-self-update-77-999-0.bat"),
+            b"existing0",
+        )
+        .unwrap();
+        std::fs::write(
+            temp_dir.path().join("wooly-paint-self-update-77-999-1.bat"),
+            b"existing1",
+        )
+        .unwrap();
+        let bat =
+            write_unique_windows_updater_bat(temp_dir.path(), "wooly-paint", 77, 999, "@echo off")
+                .unwrap();
+        assert_eq!(
+            bat.file_name().and_then(|n| n.to_str()),
+            Some("wooly-paint-self-update-77-999-2.bat")
+        );
+        assert_eq!(std::fs::read_to_string(&bat).unwrap(), "@echo off");
     }
 
     #[test]
@@ -1344,18 +1731,372 @@ mod tests {
     }
 
     #[test]
-    fn download_and_apply_requires_checksum() {
+    fn download_and_apply_requires_checksum_and_https_urls() {
         let cfg = sample_config();
-        let info = UpdateInfo {
+        let base_info = UpdateInfo {
             version: Version::new(9, 9, 9),
             tag_name: "v9.9.9".into(),
             release_page_url: "https://example.com".into(),
             download_url: "https://example.invalid/pkg.tar.gz".into(),
             asset_name: "wooly-paint-9.9.9-linux-arch-x86_64.tar.gz".into(),
-            checksum_url: None,
+            checksum_url: Some("https://example.invalid/pkg.tar.gz.sha256".into()),
         };
-        let err = download_and_apply(&cfg, &info).unwrap_err();
+
+        let missing_checksum = UpdateInfo {
+            checksum_url: None,
+            ..base_info.clone()
+        };
+        let err = download_and_apply(&cfg, &missing_checksum).unwrap_err();
         assert!(err.to_string().contains("no SHA-256 checksum"));
+
+        let http_download = UpdateInfo {
+            download_url: "http://example.invalid/pkg.tar.gz".into(),
+            ..base_info.clone()
+        };
+        let err = download_and_apply(&cfg, &http_download).unwrap_err();
+        assert!(err.to_string().contains("non-HTTPS release download URL"));
+
+        let http_checksum = UpdateInfo {
+            checksum_url: Some("http://example.invalid/pkg.tar.gz.sha256".into()),
+            ..base_info
+        };
+        let err = download_and_apply(&cfg, &http_checksum).unwrap_err();
+        assert!(err.to_string().contains("non-HTTPS release checksum URL"));
+    }
+
+    #[test]
+    fn resolve_redirect_url_enforces_https_and_resolves_relative_locations() {
+        let base = "https://github.com/Ldcracknell/wooly-paint/releases/download/v2.5.0/asset.tar.gz";
+
+        assert_eq!(
+            resolve_redirect_url(
+                base,
+                "https://objects.githubusercontent.com/dl/asset.tar.gz?sig=1",
+                true
+            )
+            .unwrap(),
+            "https://objects.githubusercontent.com/dl/asset.tar.gz?sig=1"
+        );
+        assert_eq!(
+            resolve_redirect_url(base, "//cdn.example.com/pkg/asset.tar.gz", true).unwrap(),
+            "https://cdn.example.com/pkg/asset.tar.gz"
+        );
+        assert_eq!(
+            resolve_redirect_url(base, "/releases/v2.5.0/asset.tar.gz?token=abc", true).unwrap(),
+            "https://github.com/releases/v2.5.0/asset.tar.gz?token=abc"
+        );
+        assert_eq!(
+            resolve_redirect_url(base, "../v2.5.1/other.tar.gz?x=1", true).unwrap(),
+            "https://github.com/Ldcracknell/wooly-paint/releases/download/v2.5.1/other.tar.gz?x=1"
+        );
+        assert_eq!(
+            resolve_redirect_url(base, "?mirror=eu", true).unwrap(),
+            "https://github.com/Ldcracknell/wooly-paint/releases/download/v2.5.0/asset.tar.gz?mirror=eu"
+        );
+
+        let err = resolve_redirect_url(base, "http://downgrade.example/asset.tar.gz", true)
+            .unwrap_err();
+        assert!(err.to_string().contains("non-HTTPS"));
+        assert!(resolve_redirect_url(base, "HTTP://downgrade.example/asset.tar.gz", true).is_err());
+        assert!(
+            resolve_redirect_url(base, "http://downgrade.example/asset.tar.gz", false).is_err()
+        );
+        assert!(resolve_redirect_url(base, "file:///etc/passwd", true).is_err());
+        assert!(resolve_redirect_url(base, "ftp://example.com/a", true).is_err());
+        assert!(resolve_redirect_url(base, "", true).is_err());
+    }
+
+    #[test]
+    fn redirect_loop_rejects_downgrade_and_enforces_max_redirects() {
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let agent = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .proxy(None)
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build(),
+        );
+
+        // 1. Initial non-HTTPS URL rejected by EnforceAll policy.
+        let err = download_bytes_with_policy(
+            &agent,
+            "http://127.0.0.1:9/asset",
+            "wooly-test/0.1.0",
+            1024,
+            Duration::from_secs(5),
+            HttpsPolicy::EnforceAll,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("non-HTTPS"));
+
+        // 2. Redirect to http:// rejected when HTTPS redirects are enforced; never hits target.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{addr}/downgraded\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let err = download_bytes_with_policy(
+            &agent,
+            &format!("http://{addr}/start"),
+            "wooly-test/0.1.0",
+            1024,
+            Duration::from_secs(5),
+            HttpsPolicy::EnforceRedirectsForTest,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("non-HTTPS"));
+        handle.join().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 3. Relative redirect followed cleanly to final 200 response.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for step in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let resp = if step == 0 {
+                        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nreached"
+                            .to_string()
+                    };
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+        let body = download_bytes_capped_with_agent(
+            &agent,
+            &format!("http://{addr}/start"),
+            "wooly-test/0.1.0",
+            1024,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(body, b"reached");
+        handle.join().unwrap();
+
+        // 4. Infinite redirect loop stops after MAX_REDIRECTS hops.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hops = Arc::new(AtomicUsize::new(0));
+        let hops_srv = Arc::clone(&hops);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..=(MAX_REDIRECTS + 1) {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let n = hops_srv.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: /hop{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        n + 1
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    if n >= MAX_REDIRECTS {
+                        break;
+                    }
+                }
+            }
+        });
+        let err = download_bytes_capped_with_agent(
+            &agent,
+            &format!("http://{addr}/hop0"),
+            "wooly-test/0.1.0",
+            1024,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("maximum of 5 redirects"));
+        handle.join().unwrap();
+        assert_eq!(hops.load(Ordering::SeqCst), MAX_REDIRECTS + 1);
+    }
+
+    #[test]
+    fn classify_release_handles_up_to_date_manual_and_self_update_cases() {
+        let cfg = sample_config();
+        let release_url = "https://github.com/Ldcracknell/wooly-paint/releases/tag/v2.5.0";
+
+        // Equal or older version -> UpToDate regardless of can_self_update.
+        for (tag, can_self) in [("v2.4.0", true), ("v2.3.9", false)] {
+            let rel = GhRelease {
+                tag_name: tag.into(),
+                html_url: release_url.into(),
+                assets: vec![],
+            };
+            assert_eq!(
+                classify_release(&cfg, rel, can_self).unwrap(),
+                UpdateCheckResult::UpToDate {
+                    version: Version::new(2, 4, 0),
+                }
+            );
+        }
+
+        // Newer version when platform does not support self-update -> ManualUpdateAvailable.
+        let manual_rel = GhRelease {
+            tag_name: "v2.5.0".into(),
+            html_url: release_url.into(),
+            assets: vec![
+                GhAsset {
+                    name: "wooly-paint-2.5.0-linux-arch-x86_64.tar.gz".into(),
+                    browser_download_url: "https://github.com/org/repo/releases/download/v2.5.0/wooly-paint-2.5.0-linux-arch-x86_64.tar.gz".into(),
+                },
+                GhAsset {
+                    name: "wooly-paint-2.5.0-linux-arch-x86_64.tar.gz.sha256".into(),
+                    browser_download_url: "https://github.com/org/repo/releases/download/v2.5.0/wooly-paint-2.5.0-linux-arch-x86_64.tar.gz.sha256".into(),
+                },
+            ],
+        };
+        assert_eq!(
+            classify_release(&cfg, manual_rel, false).unwrap(),
+            UpdateCheckResult::ManualUpdateAvailable {
+                version: Version::new(2, 5, 0),
+                tag_name: "v2.5.0".into(),
+                release_page_url: release_url.into(),
+            }
+        );
+
+        // Newer version when self-update is supported but no matching asset exists -> ManualUpdateAvailable.
+        let no_asset_rel = GhRelease {
+            tag_name: "v2.5.0".into(),
+            html_url: release_url.into(),
+            assets: vec![GhAsset {
+                name: "wooly-paint-2.5.0-macos-arm64.dmg".into(),
+                browser_download_url: "https://github.com/org/repo/releases/download/v2.5.0/wooly-paint-2.5.0-macos-arm64.dmg".into(),
+            }],
+        };
+        assert_eq!(
+            classify_release(&cfg, no_asset_rel, true).unwrap(),
+            UpdateCheckResult::ManualUpdateAvailable {
+                version: Version::new(2, 5, 0),
+                tag_name: "v2.5.0".into(),
+                release_page_url: release_url.into(),
+            }
+        );
+
+        #[cfg(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "windows", target_arch = "x86_64")
+        ))]
+        {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            let make_asset_name = |ver: &str| format!("wooly-paint-{ver}-linux-arch-x86_64.tar.gz");
+            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+            let make_asset_name = |ver: &str| format!("wooly-paint-{ver}-windows-x86_64.zip");
+
+            let asset_name = make_asset_name("2.5.0");
+            let download_url = format!(
+                "https://github.com/Ldcracknell/wooly-paint/releases/download/v2.5.0/{asset_name}"
+            );
+            let checksum_url = format!("{download_url}.sha256");
+
+            // Happy path -> UpdateAvailable.
+            let ok_rel = GhRelease {
+                tag_name: "v2.5.0".into(),
+                html_url: release_url.into(),
+                assets: vec![
+                    GhAsset {
+                        name: asset_name.clone(),
+                        browser_download_url: download_url.clone(),
+                    },
+                    GhAsset {
+                        name: format!("{asset_name}.sha256"),
+                        browser_download_url: checksum_url.clone(),
+                    },
+                ],
+            };
+            assert_eq!(
+                classify_release(&cfg, ok_rel, true).unwrap(),
+                UpdateCheckResult::UpdateAvailable(UpdateInfo {
+                    version: Version::new(2, 5, 0),
+                    tag_name: "v2.5.0".into(),
+                    release_page_url: release_url.into(),
+                    download_url: download_url.clone(),
+                    asset_name: asset_name.clone(),
+                    checksum_url: Some(checksum_url.clone()),
+                })
+            );
+
+            // Mismatched version in asset filename -> Err.
+            let bad_ver_name = make_asset_name("2.4.9");
+            let mismatch_rel = GhRelease {
+                tag_name: "v2.5.0".into(),
+                html_url: release_url.into(),
+                assets: vec![
+                    GhAsset {
+                        name: bad_ver_name.clone(),
+                        browser_download_url: download_url.clone(),
+                    },
+                    GhAsset {
+                        name: format!("{bad_ver_name}.sha256"),
+                        browser_download_url: checksum_url.clone(),
+                    },
+                ],
+            };
+            let err = classify_release(&cfg, mismatch_rel, true).unwrap_err();
+            assert!(err.to_string().contains("does not match the release version"));
+
+            // Missing checksum asset -> Err.
+            let no_checksum_rel = GhRelease {
+                tag_name: "v2.5.0".into(),
+                html_url: release_url.into(),
+                assets: vec![GhAsset {
+                    name: asset_name.clone(),
+                    browser_download_url: download_url.clone(),
+                }],
+            };
+            let err = classify_release(&cfg, no_checksum_rel, true).unwrap_err();
+            assert!(err.to_string().contains("no SHA-256 checksum asset"));
+
+            // Non-HTTPS download URL -> Err.
+            let http_asset_rel = GhRelease {
+                tag_name: "v2.5.0".into(),
+                html_url: release_url.into(),
+                assets: vec![
+                    GhAsset {
+                        name: asset_name.clone(),
+                        browser_download_url: format!("http://example.invalid/{asset_name}"),
+                    },
+                    GhAsset {
+                        name: format!("{asset_name}.sha256"),
+                        browser_download_url: checksum_url.clone(),
+                    },
+                ],
+            };
+            let err = classify_release(&cfg, http_asset_rel, true).unwrap_err();
+            assert!(err.to_string().contains("non-HTTPS download URL"));
+
+            // Non-HTTPS checksum URL -> Err.
+            let http_checksum_rel = GhRelease {
+                tag_name: "v2.5.0".into(),
+                html_url: release_url.into(),
+                assets: vec![
+                    GhAsset {
+                        name: asset_name.clone(),
+                        browser_download_url: download_url,
+                    },
+                    GhAsset {
+                        name: format!("{asset_name}.sha256"),
+                        browser_download_url: format!("http://example.invalid/{asset_name}.sha256"),
+                    },
+                ],
+            };
+            let err = classify_release(&cfg, http_checksum_rel, true).unwrap_err();
+            assert!(err.to_string().contains("non-HTTPS download URL"));
+        }
     }
 
     #[test]
@@ -1385,8 +2126,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn spawn_relaunch_helper_execs_and_logs_stderr() {
+    fn spawn_relaunch_helper_execs_truncates_and_logs_stderr() {
         use std::os::unix::fs::PermissionsExt;
+        let helper = relaunch_helper_script("0.5");
+        assert!(helper.contains("sleep 0.5 2>/dev/null || sleep 1"));
+        assert!(helper.contains(r#">"$log" 2>&1"#));
+
         let temp_dir = create_private_temp_dir("wooly-docs").unwrap();
         let marker = temp_dir.path().join("relaunched");
         let script = temp_dir.path().join("wooly-docs");
@@ -1397,6 +2142,7 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let log = temp_dir.path().join("relaunch.log");
+        std::fs::write(&log, "stale-previous-log\n").unwrap();
         spawn_relaunch_helper_to_sleep(&script, &[], &log, "0").unwrap();
         assert!(wait_until(Duration::from_secs(3), || {
             marker.exists()
@@ -1405,6 +2151,32 @@ mod tests {
                     .contains("boom")
         }));
         assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "ok");
+        assert!(!std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("stale-previous-log"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_install_dir_writable_accepts_writable_and_rejects_readonly() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp_dir = create_private_temp_dir("wooly-paint").unwrap();
+        let exe = temp_dir.path().join("wooly-paint");
+        ensure_install_dir_writable(&exe).unwrap();
+
+        let ro_dir = temp_dir.path().join("readonly");
+        std::fs::create_dir(&ro_dir).unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_exe = ro_dir.join("wooly-paint");
+        let probe_res = ensure_install_dir_writable(&ro_exe);
+        let root_bypassed = std::fs::File::create(ro_dir.join("root-check")).is_ok();
+        // Restore permissions so TempDirGuard can clean up cleanly.
+        let _ = std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755));
+
+        if !root_bypassed {
+            let err = probe_res.unwrap_err();
+            assert!(err.to_string().contains("not writable"));
+        }
     }
 
     #[cfg(target_os = "linux")]
