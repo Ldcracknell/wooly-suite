@@ -1,16 +1,19 @@
 //! Integration tests for standard Wooly modal dialogs, widgets, chrome, and keyboard invariants.
 
+use egui::accesskit::Role;
 use egui::Key;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use std::path::Path;
 use wooly_ui::chrome::{
-    show_tab_strip, TabStripAction, TabStripEntry, TabStripIcons, TOP_BAR_HEIGHT,
+    check_menu_item, menu_item, show_tab_strip, TabStripAction, TabStripEntry, TabStripIcons,
+    TOP_BAR_HEIGHT,
 };
 use wooly_ui::icons::CoreIconAtlas;
 use wooly_ui::modal::{
-    show_about_modal, show_alert_modal, show_confirm_delete_modal, show_crash_recovery_modal,
-    show_modal_window, show_overwrite_confirm_modal, show_shortcuts_dialog_modal,
+    settings_section_heading, settings_toggle_row, show_about_modal, show_alert_modal,
+    show_confirm_delete_modal, show_crash_recovery_modal, show_modal_window,
+    show_overwrite_confirm_modal, show_settings_modal, show_shortcuts_dialog_modal,
     show_unsaved_changes_modal, show_update_dialog_modal, AboutInfo, ConfirmAction,
     CrashRecoveryAction, CrashRecoveryItem, ModalConfig, ModalWindowResult, ShortcutGroup,
     UnsavedChangesAction, UnsavedChangesPrompt, UpdateDialogAction, UpdateDialogSummary,
@@ -19,7 +22,7 @@ use wooly_ui::modal::{
 use wooly_ui::widgets::{
     action_button_response, panel_frame, segmented_control, ButtonKind,
 };
-use wooly_ui::{apply_theme, ThemeColors};
+use wooly_ui::{apply_theme, ColorTheme, ThemeColors};
 
 fn setup_dark_ctx(ctx: &egui::Context) {
     wooly_ui::fonts::install_fonts(ctx);
@@ -638,4 +641,124 @@ fn shortcuts_and_about_modals_render_and_close() {
     about.get_by_label("Close").click();
     about.step();
     assert!(*about.state());
+}
+
+#[test]
+fn check_menu_item_keeps_submenu_popup_compact_and_exposes_checkbox_role() {
+    let mut harness = Harness::builder()
+        .with_size([900.0, 600.0])
+        .with_accessibility_check(false)
+        .with_context_setup(setup_dark_ctx)
+        .build_ui_state(
+            |ui, toggled: &mut bool| {
+                ui.menu_button("Layer", |ui| {
+                    let _ = menu_item(ui, "New Layer", "Ctrl+Shift+N");
+                    let _ = menu_item(ui, "Duplicate Layer", "Ctrl+J");
+                    ui.separator();
+                    if check_menu_item(ui, *toggled, "Alpha Lock", "") {
+                        *toggled = !*toggled;
+                    }
+                    let _ = check_menu_item(ui, false, "Lock Layer", "");
+                });
+            },
+            true,
+        );
+    harness.step();
+    harness.get_by_label("Layer").click();
+    harness.run_steps(3);
+
+    let alpha = harness.get_by_label("Alpha Lock");
+    assert_eq!(alpha.accesskit_node().role(), Role::MenuItemCheckBox);
+    assert_eq!(
+        alpha.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    let item_width = alpha.rect().width();
+    assert!(
+        item_width < 260.0,
+        "submenu containing check_menu_item must stay compact (not stretch to viewport width), got {item_width}px"
+    );
+
+    alpha.click();
+    harness.run_steps(2);
+    assert!(!*harness.state());
+}
+
+#[test]
+fn settings_modal_updates_theme_app_toggle_and_checks_updates() {
+    struct SettingsState {
+        open: bool,
+        theme: ColorTheme,
+        auto_check: bool,
+        gpu: bool,
+        checked_now: bool,
+    }
+    let mut harness = Harness::builder()
+        .with_size([800.0, 600.0])
+        .with_accessibility_check(false)
+        .with_context_setup(setup_dark_ctx)
+        .build_ui_state(
+            |ui, state: &mut SettingsState| {
+                if !state.open {
+                    return;
+                }
+                let mut gpu = state.gpu;
+                let out = show_settings_modal(
+                    ui.ctx(),
+                    &ThemeColors::DARK,
+                    state.theme,
+                    state.auto_check,
+                    |ui, theme| {
+                        settings_section_heading(ui, theme, "PERFORMANCE");
+                        settings_toggle_row(
+                            ui,
+                            theme,
+                            &mut gpu,
+                            "GPU compositing",
+                            Some("Hardware-accelerated layer rendering"),
+                        );
+                    },
+                );
+                state.gpu = gpu;
+                if let Some(t) = out.theme {
+                    state.theme = t;
+                }
+                if let Some(a) = out.check_updates_on_launch {
+                    state.auto_check = a;
+                }
+                if out.check_for_updates {
+                    state.checked_now = true;
+                    state.open = false;
+                } else if out.closed {
+                    state.open = false;
+                }
+            },
+            SettingsState {
+                open: true,
+                theme: ColorTheme::Dark,
+                auto_check: true,
+                gpu: false,
+                checked_now: false,
+            },
+        );
+    harness.step();
+
+    harness.get_by_label("Light").click();
+    harness.step();
+    assert_eq!(harness.state().theme, ColorTheme::Light);
+
+    let gpu_node = harness.get_by_label("GPU compositing");
+    assert_eq!(gpu_node.accesskit_node().role(), Role::CheckBox);
+    gpu_node.click();
+    harness.step();
+    assert!(harness.state().gpu);
+
+    harness.get_by_label("Check for updates on launch").click();
+    harness.step();
+    assert!(!harness.state().auto_check);
+
+    harness.get_by_label("Check for Updates…").click();
+    harness.step();
+    assert!(harness.state().checked_now);
+    assert!(!harness.state().open);
 }

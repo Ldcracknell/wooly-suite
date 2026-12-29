@@ -6,9 +6,13 @@
 //! and keyboard behavior across the entire suite.
 
 use crate::theme::ThemeColors;
-use crate::widgets::{action_button, action_button_response, hover_tooltip, ButtonKind};
+use crate::widgets::{
+    action_button, action_button_response, hover_tooltip, section_label, segmented_control,
+    ButtonKind,
+};
 use egui::{Align2, Color32, CornerRadius, Frame, Id, Key, LayerId, Order, Pos2, Sense, Stroke, Ui, Vec2};
 use std::path::Path;
+use wooly_settings::ColorTheme;
 
 /// Canonical modal widths across the Wooly suite.
 pub const WIDTH_ALERT: f32 = 320.0;
@@ -18,6 +22,7 @@ pub const WIDTH_CRASH_RECOVERY: f32 = 360.0;
 pub const WIDTH_ABOUT: f32 = 360.0;
 pub const WIDTH_UNSAVED_CHANGES: f32 = 370.0;
 pub const WIDTH_OVERWRITE_CONFIRM: f32 = 390.0;
+pub const WIDTH_SETTINGS: f32 = 420.0;
 pub const WIDTH_SHORTCUTS: f32 = 440.0;
 
 /// Presentation mode for [`show_modal_window`].
@@ -936,6 +941,307 @@ pub fn show_about_modal(ctx: &egui::Context, theme: &ThemeColors, info: &AboutIn
         reset_modal_open_state(ctx, "About");
     }
     closed
+}
+
+// ---------------------------------------------------------------------------
+// Standard Settings Modal
+// ---------------------------------------------------------------------------
+
+/// Outcome returned from [`show_settings_body`] / [`show_settings_modal`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SettingsModalOutcome {
+    /// `true` when the user dismissed the modal (`Done`, `Escape`, or `Enter` when unfocused).
+    pub closed: bool,
+    /// `Some(theme)` when the user changed the Appearance theme.
+    pub theme: Option<ColorTheme>,
+    /// `Some(enabled)` when the user toggled `Check for updates on launch`.
+    pub check_updates_on_launch: Option<bool>,
+    /// `true` when the user clicked `Check for Updates…`.
+    pub check_for_updates: bool,
+}
+
+/// Subtle uppercase section heading inside a Wooly Settings modal.
+pub fn settings_section_heading(ui: &mut Ui, theme: &ThemeColors, label: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        section_label(ui, theme, label);
+    });
+    ui.add_space(4.0);
+}
+
+/// Subtle horizontal hairline divider between sections inside a Wooly Settings modal.
+pub fn settings_divider(ui: &mut Ui, theme: &ThemeColors) {
+    ui.add_space(8.0);
+    let width = ui.available_width().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().hline(
+            rect.x_range(),
+            rect.center().y,
+            Stroke::new(1.0, theme.border_subtle),
+        );
+    }
+    ui.add_space(8.0);
+}
+
+/// Standard `Appearance` row (`System | Dark | Light` segmented control) for a Settings modal.
+/// Returns `Some(new_theme)` when the user picks a different option.
+pub fn settings_appearance_row(
+    ui: &mut Ui,
+    theme: &ThemeColors,
+    current: ColorTheme,
+) -> Option<ColorTheme> {
+    let mut picked = None;
+    let mut idx = match current {
+        ColorTheme::System => 0,
+        ColorTheme::Dark => 1,
+        ColorTheme::Light => 2,
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("Appearance")
+                .size(13.0)
+                .color(theme.text_primary),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(6.0);
+            if segmented_control(ui, theme, &["System", "Dark", "Light"], &mut idx).changed() {
+                picked = Some(match idx {
+                    1 => ColorTheme::Dark,
+                    2 => ColorTheme::Light,
+                    _ => ColorTheme::System,
+                });
+            }
+        });
+    });
+    picked
+}
+
+/// Full-width interactive toggle row with a flat monochrome Wooly pill switch on the right.
+///
+/// Clicking anywhere on the row (or activating it via keyboard) toggles `*checked` and
+/// returns `true`.
+pub fn settings_toggle_row(
+    ui: &mut Ui,
+    theme: &ThemeColors,
+    checked: &mut bool,
+    label: &str,
+    hint: Option<&str>,
+) -> bool {
+    const SWITCH_W: f32 = 30.0;
+    const SWITCH_H: f32 = 16.0;
+    const PAD_X: f32 = 6.0;
+    const PAD_Y: f32 = 5.0;
+    const TEXT_SWITCH_GAP: f32 = 12.0;
+
+    let enabled = ui.is_enabled();
+    let row_w = ui.available_width().max(120.0);
+    let text_w = (row_w - PAD_X * 2.0 - SWITCH_W - TEXT_SWITCH_GAP).max(40.0);
+
+    let title_galley = ui.painter().layout(
+        label.to_owned(),
+        egui::FontId::proportional(13.0),
+        if enabled {
+            theme.text_primary
+        } else {
+            theme.text_muted
+        },
+        text_w,
+    );
+    let hint_galley = hint.map(|h| {
+        ui.painter().layout(
+            h.to_owned(),
+            egui::FontId::proportional(11.0),
+            if enabled {
+                theme.text_secondary
+            } else {
+                theme.text_muted
+            },
+            text_w,
+        )
+    });
+    let text_h = title_galley.size().y
+        + hint_galley
+            .as_ref()
+            .map_or(0.0, |g| 2.0 + g.size().y);
+    let row_h = (text_h + PAD_Y * 2.0).max(28.0);
+
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
+    let mut changed = false;
+    if enabled && response.clicked() {
+        *checked = !*checked;
+        changed = true;
+    }
+
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *checked, label)
+    });
+
+    if ui.is_rect_visible(rect) {
+        if enabled && (response.hovered() || response.is_pointer_button_down_on()) {
+            let fill = if response.is_pointer_button_down_on() {
+                theme.bg_active
+            } else {
+                theme.bg_hover
+            };
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(6), fill);
+        }
+        if enabled && response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(6),
+                Stroke::new(1.5, theme.focus_ring),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        let text_top = rect.center().y - text_h * 0.5;
+        let title_pos = egui::pos2(rect.left() + PAD_X, text_top);
+        let title_h = title_galley.size().y;
+        ui.painter().galley(title_pos, title_galley, theme.text_primary);
+        if let Some(hg) = hint_galley {
+            ui.painter().galley(
+                egui::pos2(rect.left() + PAD_X, text_top + title_h + 2.0),
+                hg,
+                theme.text_secondary,
+            );
+        }
+
+        let switch_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - PAD_X - SWITCH_W * 0.5, rect.center().y),
+            Vec2::new(SWITCH_W, SWITCH_H),
+        );
+        let track_radius = CornerRadius::same((SWITCH_H * 0.5) as u8);
+        let (track_fill, track_stroke, thumb_color) = if !enabled {
+            (theme.bg_elevated, Stroke::new(1.0, theme.border_subtle), theme.text_muted)
+        } else if *checked {
+            (theme.accent, Stroke::NONE, theme.bg_base)
+        } else {
+            (
+                theme.bg_elevated,
+                Stroke::new(1.0, theme.border_strong),
+                theme.text_secondary,
+            )
+        };
+        ui.painter().rect_filled(switch_rect, track_radius, track_fill);
+        if track_stroke.width > 0.0 {
+            ui.painter().rect_stroke(
+                switch_rect,
+                track_radius,
+                track_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let thumb_r = 5.0;
+        let thumb_x = if *checked {
+            switch_rect.right() - 3.0 - thumb_r
+        } else {
+            switch_rect.left() + 3.0 + thumb_r
+        };
+        ui.painter().circle_filled(
+            egui::pos2(thumb_x, switch_rect.center().y),
+            thumb_r,
+            thumb_color,
+        );
+    }
+
+    changed
+}
+
+/// Body for the canonical Wooly "Settings" dialog (`width = WIDTH_SETTINGS = 420`).
+///
+/// Renders:
+/// 1. `"Settings"` heading
+/// 2. `Appearance` segmented control (`System | Dark | Light`)
+/// 3. Optional app-specific preference sections rendered by `app_sections`
+/// 4. Standard `Updates` section (`Check for updates on launch` toggle + `Check for Updates…`)
+/// 5. Right-aligned `"Done"` (`ButtonKind::Primary`, with `Enter` dismiss when `!just_opened`)
+pub fn show_settings_body(
+    ui: &mut Ui,
+    theme: &ThemeColors,
+    current_theme: ColorTheme,
+    auto_check_updates: bool,
+    just_opened: bool,
+    app_sections: impl FnOnce(&mut Ui, &ThemeColors),
+) -> SettingsModalOutcome {
+    let mut outcome = SettingsModalOutcome::default();
+    heading(ui, theme, "Settings");
+
+    outcome.theme = settings_appearance_row(ui, theme, current_theme);
+    settings_divider(ui, theme);
+
+    app_sections(ui, theme);
+
+    settings_divider(ui, theme);
+    settings_section_heading(ui, theme, "UPDATES");
+    let mut auto_check = auto_check_updates;
+    if settings_toggle_row(
+        ui,
+        theme,
+        &mut auto_check,
+        "Check for updates on launch",
+        None,
+    ) {
+        outcome.check_updates_on_launch = Some(auto_check);
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        muted_label(ui, theme, "Check GitHub for a newer release");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(6.0);
+            if action_button(ui, theme, "Check for Updates…", ButtonKind::Secondary) {
+                outcome.check_for_updates = true;
+            }
+        });
+    });
+
+    ui.add_space(14.0);
+    right_aligned_row(ui, |ui| {
+        if action_button(ui, theme, "Done", ButtonKind::Primary)
+            || enter_pressed(ui.ctx(), just_opened)
+        {
+            outcome.closed = true;
+        }
+    });
+    outcome
+}
+
+/// Standalone modal wrapper around [`show_settings_body`].
+pub fn show_settings_modal(
+    ctx: &egui::Context,
+    theme: &ThemeColors,
+    current_theme: ColorTheme,
+    auto_check_updates: bool,
+    app_sections: impl FnOnce(&mut Ui, &ThemeColors),
+) -> SettingsModalOutcome {
+    let outcome = match show_modal_window(
+        ctx,
+        theme,
+        ModalConfig::blocking("Settings", WIDTH_SETTINGS),
+        |ui, just_opened| {
+            show_settings_body(
+                ui,
+                theme,
+                current_theme,
+                auto_check_updates,
+                just_opened,
+                app_sections,
+            )
+        },
+    ) {
+        ModalWindowResult::Escaped => SettingsModalOutcome {
+            closed: true,
+            ..Default::default()
+        },
+        ModalWindowResult::Body(outcome) => outcome,
+    };
+    if outcome.closed || outcome.check_for_updates {
+        reset_modal_open_state(ctx, "Settings");
+    }
+    outcome
 }
 
 #[cfg(test)]

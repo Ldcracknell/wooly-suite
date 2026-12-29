@@ -10,8 +10,9 @@ use wooly_ui::chrome::{
 };
 use wooly_ui::icons::{CoreIcon, CoreIconAtlas};
 use wooly_ui::modal::{
-    show_about_modal, show_alert_modal, show_confirm_delete_modal, show_crash_recovery_modal,
-    show_overwrite_confirm_modal, show_shortcuts_dialog_modal, show_unsaved_changes_modal,
+    settings_section_heading, settings_toggle_row, show_about_modal, show_alert_modal,
+    show_confirm_delete_modal, show_crash_recovery_modal, show_overwrite_confirm_modal,
+    show_settings_modal, show_shortcuts_dialog_modal, show_unsaved_changes_modal,
     show_update_dialog_modal, AboutInfo, CrashRecoveryItem, ShortcutGroup, UnsavedChangesPrompt,
     UpdateDialogSummary, UpdateDialogView,
 };
@@ -34,6 +35,7 @@ enum ActiveModal {
     UpdateManual,
     UpdateUpToDate,
     UpdateChecking(Instant),
+    Settings,
     Shortcuts,
     About,
 }
@@ -59,6 +61,8 @@ struct GalleryApp {
     toast: ToastState,
     recent: Vec<PathBuf>,
     last_canvas_rect: egui::Rect,
+    demo_toggle: bool,
+    auto_check_updates: bool,
 }
 
 impl GalleryApp {
@@ -96,6 +100,8 @@ impl GalleryApp {
                 PathBuf::from("/home/user/notes/spec.wdoc"),
             ],
             last_canvas_rect: egui::Rect::NOTHING,
+            demo_toggle: true,
+            auto_check_updates: true,
         }
     }
 
@@ -410,6 +416,7 @@ impl eframe::App for GalleryApp {
                                                 "Update Checking",
                                                 ActiveModal::UpdateChecking(Instant::now()),
                                             ),
+                                            ("Settings", ActiveModal::Settings),
                                             ("Shortcuts", ActiveModal::Shortcuts),
                                             ("About", ActiveModal::About),
                                         ] {
@@ -551,6 +558,38 @@ impl eframe::App for GalleryApp {
                     } else {
                         let _ = show_update_dialog_modal(&ctx, &theme, UpdateDialogView::Checking);
                         ctx.request_repaint_after(DEMO_CHECK_DURATION.saturating_sub(elapsed));
+                    }
+                }
+                ActiveModal::Settings => {
+                    let mut demo = self.demo_toggle;
+                    let out = show_settings_modal(
+                        &ctx,
+                        &theme,
+                        self.color_theme,
+                        self.auto_check_updates,
+                        |ui, theme| {
+                            settings_section_heading(ui, theme, "GENERAL");
+                            settings_toggle_row(
+                                ui,
+                                theme,
+                                &mut demo,
+                                "Hardware acceleration",
+                                Some("Use GPU compositing when available"),
+                            );
+                        },
+                    );
+                    self.demo_toggle = demo;
+                    if let Some(t) = out.theme {
+                        self.color_theme = t;
+                        self.theme_applied = false;
+                    }
+                    if let Some(auto) = out.check_updates_on_launch {
+                        self.auto_check_updates = auto;
+                    }
+                    if out.check_for_updates {
+                        self.active_modal = Some(ActiveModal::UpdateChecking(Instant::now()));
+                    } else if out.closed {
+                        self.active_modal = None;
                     }
                 }
                 ActiveModal::Shortcuts => {

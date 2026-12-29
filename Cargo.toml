@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.96"
 repository = "https://github.com/Ldcracknell/wooly-suite"
@@ -28,4 +28,4 @@ tar = { version = "0.4", default-features = false }
 ureq = { version = "~3.1.4", default-features = false, features = ["rustls"] }
 zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 
-wooly-settings = { path = "crates/wooly-settings", version = "0.4.0" }
+wooly-settings = { path = "crates/wooly-settings", version = "0.5.0" }

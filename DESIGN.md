@@ -172,13 +172,18 @@ Every blocking modal across the suite **must** be rendered via `wooly_ui::modal:
 ## 5. Menus & Universal Shortcuts
 
 ### Top-Level Hamburger Menu Order
-1. **File** — `New` (`Ctrl+N`), *(optional app new variants)*, `Open…` (`Ctrl+O`), `Recent Files` (`wooly_ui::chrome::recent_files_menu`, disambiguating colliding basenames with `" — <parent>"`), separator, `Save` (`Ctrl+S`), `Save As…` (`Ctrl+Shift+S`), `Export…` (`Ctrl+E`), `Close Tab` (`Ctrl+W`), `Reopen Closed Tab` (`Ctrl+Shift+T`), separator, `Quit` (`Ctrl+Q`).
-2. **Edit** — `Undo` (`Ctrl+Z`), `Redo` (`Ctrl+Shift+Z`), separator, `Cut` (`Ctrl+X`), `Copy` (`Ctrl+C`), `Paste` (`Ctrl+V`), *(optional app paste variants)*, separator, `Select All` (`Ctrl+A`), *(app edit items)*.
-3. *(App-specific domain menus — e.g. `Canvas` / `Layer` / `Adjustments` in Paint; `Insert` / `Format` / `Tools` in Docs)*
-4. **View** — `Zoom In` (`Ctrl+=`), `Zoom Out` (`Ctrl+-`), `Zoom 100%` (`Ctrl+1`), `Fit to Screen/Width` (`Ctrl+0`), separator, app view toggles, separator, sidebar toggles (using `check_menu_item` with active checkmarks).
-5. **Settings** — `Appearance` (`wooly_ui::chrome::appearance_menu`: System / Dark / Light), app preference toggles (using `check_menu_item`, not raw `ui.checkbox`), `Keybinds…` / `Keyboard Shortcuts…`, `check_menu_item` `Check for Updates on Launch`, `Check for Updates…`, separator, `About <App>…`.
+Keep the top-level hamburger menu (`≡`) compact and scannable: aim for ≤ 6–7 top-level submenus and concise submenus (typically ≤ 10 rows); group infrequent transforms/merges/styles into submenus instead of tall walls of items, and avoid single-item top-level menus.
 
-Use `wooly_ui::chrome::menu_item` and `check_menu_item` uniformly across all menus (including `Settings` and context menus) so shortcut alignment and the fixed `16px` leading checkmark gutter (`✓`) align labels pixel-perfectly across checked and unchecked items. Do not duplicate the same command across multiple top-level menus, and disable `Edit → Undo` / `Redo` whenever the respective history stack is empty.
+1. **File** — `New` / `New…` (`Ctrl+N`), *(optional consolidated template submenu)*, `Open…` (`Ctrl+O`), `Recent Files` (`wooly_ui::chrome::recent_files_menu`, disambiguating colliding basenames with `" — <parent>"`), separator, `Save` (`Ctrl+S`), `Save As…` (`Ctrl+Shift+S`), `Export…` (`Ctrl+E`), separator, `Close Tab` (`Ctrl+W`), `Reopen Closed Tab` (`Ctrl+Shift+T`), separator, `Quit` (`Ctrl+Q`).
+2. **Edit** — `Undo` (`Ctrl+Z`), `Redo` (`Ctrl+Shift+Z`), separator, `Cut` (`Ctrl+X`), `Copy` (`Ctrl+C`), `Paste` (`Ctrl+V`), *(optional app paste variants)*, separator, `Select All` (`Ctrl+A`), *(app edit items)*.
+3. *(App-specific domain menus — e.g. `Canvas` / `Layer` / `Adjustments` / `Palettes` in Paint; `Insert` / `Format` in Docs)*
+4. **View** — `Zoom In` (`Ctrl+=`), `Zoom Out` (`Ctrl+-`), `Zoom 100%` (`Ctrl+1`), `Fit to Screen/Width` (`Ctrl+0`), separator, app view toggles, separator, sidebar toggles (using `check_menu_item` with active checkmarks).
+5. **Bottom App Section** (separated by a hairline divider — direct rows, not a nested submenu):
+   - `Settings…` (`Ctrl+,`) — opens the canonical Wooly Settings modal (`wooly_ui::modal::show_settings_body` / `show_settings_modal`, `WIDTH_SETTINGS = 420`): `Appearance` (`System | Dark | Light` segmented control), app-specific sections using `settings_toggle_row`, and the standard `Updates` section (`Check for updates on launch` + `Check for Updates…`).
+   - `Keybinds…` / `Keyboard Shortcuts…` — opens the app's shortcuts or keybinds dialog.
+   - `About <App>…` — opens the standard `About` modal (`show_about_body`).
+
+Use `wooly_ui::chrome::menu_item` and `check_menu_item` uniformly across all menus (including context menus) so shortcut alignment, compact popup auto-sizing, and the fixed leading checkmark gutter (`✓`) stay consistent across checked and unchecked items. Do not duplicate the same command across multiple top-level menus, and disable `Edit → Undo` / `Redo` whenever the respective history stack is empty.
 
 ### Reserved Suite Shortcuts
 
@@ -190,6 +195,7 @@ Use `wooly_ui::chrome::menu_item` and `check_menu_item` uniformly across all men
 | Export | `Ctrl+E` |
 | Close tab / Reopen closed tab | `Ctrl+W` / `Ctrl+Shift+T` |
 | Next / Previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Settings | `Ctrl+,` |
 | Quit | `Ctrl+Q` |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Shift+Z` (and `Ctrl+Y`) |
 | Cut / Copy / Paste | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` |

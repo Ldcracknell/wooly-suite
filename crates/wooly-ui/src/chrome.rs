@@ -773,97 +773,39 @@ pub fn menu_item(ui: &mut Ui, label: &str, shortcut: &str) -> bool {
     }
 }
 
-/// Checkable menu button with a fixed `16px` leading checkmark gutter so checked and
-/// unchecked labels align pixel-perfectly; closes menu on click.
+/// Checkable menu button with a fixed leading checkmark gutter so checked and
+/// unchecked labels align pixel-perfectly without expanding menu popups; closes menu on click.
 pub fn check_menu_item(ui: &mut Ui, checked: bool, label: &str, shortcut: &str) -> bool {
-    const GUTTER_W: f32 = 16.0;
+    const GUTTER_W: f32 = 14.0;
     let enabled = ui.is_enabled();
-    let style = ui.style().clone();
-    let padding = style.spacing.button_padding;
-    let font_id = egui::TextStyle::Button.resolve(&style);
-    let label_galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        font_id.clone(),
-        style.visuals.text_color(),
-    );
-    let shortcut_galley = (!shortcut.is_empty()).then(|| {
-        ui.painter().layout_no_wrap(
-            shortcut.to_owned(),
-            font_id.clone(),
-            style.visuals.weak_text_color(),
-        )
-    });
-    let mut content_w = GUTTER_W + label_galley.size().x;
-    if let Some(sg) = &shortcut_galley {
-        content_w += 16.0 + sg.size().x;
+    let check_salt = egui::IdSalt::new("wooly_check_gutter");
+    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let mut button = egui::Button::new((
+        egui::Atom::custom(check_salt, Vec2::new(GUTTER_W, font_id.size)),
+        label,
+    ));
+    if !shortcut.is_empty() {
+        button = button.shortcut_text(shortcut);
     }
-    let text_h = label_galley
-        .size()
-        .y
-        .max(shortcut_galley.as_ref().map_or(0.0, |g| g.size().y));
-    let height = (text_h + padding.y * 2.0).max(style.spacing.interact_size.y);
-    let desired_w = (content_w + padding.x * 2.0).max(ui.available_width());
-
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(desired_w, height), Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::MenuItemCheckBox, enabled, checked, label)
-    });
-
-    if ui.is_rect_visible(rect) {
-        let visuals = style.interact(&response);
-        if enabled && (response.hovered() || response.is_pointer_button_down_on() || response.has_focus()) {
-            let fill = if response.is_pointer_button_down_on() {
-                visuals.bg_fill
-            } else {
-                visuals.weak_bg_fill
-            };
-            ui.painter()
-                .rect_filled(rect, visuals.corner_radius, fill);
-            if response.has_focus() {
-                ui.painter().rect_stroke(
-                    rect,
-                    visuals.corner_radius,
-                    Stroke::new(1.5, style.visuals.widgets.active.bg_stroke.color),
-                    egui::StrokeKind::Inside,
-                );
-            }
-        }
-        let text_color = visuals.text_color();
-        let gutter_rect = Rect::from_min_size(
-            egui::pos2(rect.left() + padding.x, rect.top()),
-            Vec2::new(GUTTER_W, rect.height()),
-        );
-        if checked {
+    let atom_resp = button.atom_ui(ui);
+    if checked {
+        if let Some(gutter_rect) = atom_resp.rect(check_salt) {
+            let visuals = ui.style().interact(&atom_resp.response);
+            let check_center =
+                egui::pos2(gutter_rect.center().x, atom_resp.response.rect.center().y);
             ui.painter().text(
-                gutter_rect.center(),
+                check_center,
                 egui::Align2::CENTER_CENTER,
                 "✓",
                 font_id,
-                text_color,
-            );
-        }
-        ui.painter().galley_with_override_text_color(
-            egui::pos2(
-                gutter_rect.right(),
-                rect.center().y - label_galley.size().y * 0.5,
-            ),
-            label_galley,
-            text_color,
-        );
-        if let Some(sg) = shortcut_galley {
-            let shortcut_color = style.visuals.weak_text_color();
-            ui.painter().galley_with_override_text_color(
-                egui::pos2(
-                    rect.right() - padding.x - sg.size().x,
-                    rect.center().y - sg.size().y * 0.5,
-                ),
-                sg,
-                shortcut_color,
+                visuals.text_color(),
             );
         }
     }
-
-    if response.clicked() {
+    atom_resp.response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::MenuItemCheckBox, enabled, checked, label)
+    });
+    if atom_resp.response.clicked() {
         ui.close();
         true
     } else {
