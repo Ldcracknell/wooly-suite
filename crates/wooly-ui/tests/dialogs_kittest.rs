@@ -11,13 +11,12 @@ use wooly_ui::chrome::{
 };
 use wooly_ui::icons::CoreIconAtlas;
 use wooly_ui::modal::{
-    settings_section_heading, settings_toggle_row, show_about_modal, show_alert_modal,
-    show_confirm_delete_modal, show_crash_recovery_modal, show_modal_window,
-    show_overwrite_confirm_modal, show_settings_modal, show_shortcuts_dialog_modal,
-    show_unsaved_changes_modal, show_update_dialog_modal, AboutInfo, ConfirmAction,
-    CrashRecoveryAction, CrashRecoveryItem, ModalConfig, ModalWindowResult, ShortcutGroup,
-    UnsavedChangesAction, UnsavedChangesPrompt, UpdateDialogAction, UpdateDialogSummary,
-    UpdateDialogView, WIDTH_ALERT,
+    settings_section_heading, settings_toggle_row, show_alert_modal, show_confirm_delete_modal,
+    show_crash_recovery_modal, show_modal_window, show_overwrite_confirm_modal,
+    show_settings_modal, show_shortcuts_dialog_modal, show_unsaved_changes_modal,
+    show_update_dialog_modal, ConfirmAction, CrashRecoveryAction, CrashRecoveryItem, ModalConfig,
+    ModalWindowResult, ShortcutGroup, UnsavedChangesAction, UnsavedChangesPrompt,
+    UpdateDialogAction, UpdateDialogSummary, UpdateDialogView, WIDTH_ALERT,
 };
 use wooly_ui::widgets::{
     action_button_response, panel_frame, segmented_control, ButtonKind,
@@ -589,7 +588,7 @@ fn show_tab_strip_handles_actions_context_menu_and_narrow_viewport() {
 }
 
 #[test]
-fn shortcuts_and_about_modals_render_and_close() {
+fn shortcuts_modal_renders_and_closes() {
     const GROUPS: &[ShortcutGroup<'_>] = &[ShortcutGroup {
         title: "File",
         items: &[("Save", "Ctrl+S")],
@@ -617,30 +616,6 @@ fn shortcuts_and_about_modals_render_and_close() {
     shortcuts.get_by_label("Close").click();
     shortcuts.step();
     assert!(*shortcuts.state());
-
-    let mut about = Harness::builder()
-        .with_size([800.0, 600.0])
-        .with_accessibility_check(false)
-        .with_context_setup(setup_dark_ctx)
-        .build_ui_state(
-            |ui, closed: &mut bool| {
-                let info = AboutInfo {
-                    app_name: "Wooly Docs",
-                    version: "0.3.0",
-                    tagline: "Native rich-text document editor in the Wooly Suite.",
-                    description: "Fast, distraction-free writing.",
-                    details: &[("Engine", "Rust · egui · wgpu")],
-                };
-                if !*closed && show_about_modal(ui.ctx(), &ThemeColors::DARK, &info) {
-                    *closed = true;
-                }
-            },
-            false,
-        );
-    about.step();
-    about.get_by_label("Close").click();
-    about.step();
-    assert!(*about.state());
 }
 
 #[test]
@@ -708,6 +683,7 @@ fn settings_modal_updates_theme_app_toggle_and_checks_updates() {
                     &ThemeColors::DARK,
                     state.theme,
                     state.auto_check,
+                    "2.5.0",
                     |ui, theme| {
                         settings_section_heading(ui, theme, "PERFORMANCE");
                         settings_toggle_row(
@@ -757,6 +733,7 @@ fn settings_modal_updates_theme_app_toggle_and_checks_updates() {
     harness.step();
     assert!(!harness.state().auto_check);
 
+    harness.get_by_label("v2.5.0");
     harness.get_by_label("Check for Updates…").click();
     harness.step();
     assert!(harness.state().checked_now);

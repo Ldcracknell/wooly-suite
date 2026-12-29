@@ -19,7 +19,6 @@ pub const WIDTH_ALERT: f32 = 320.0;
 pub const WIDTH_CONFIRM_DELETE: f32 = 320.0;
 pub const WIDTH_UPDATE: f32 = 380.0;
 pub const WIDTH_CRASH_RECOVERY: f32 = 360.0;
-pub const WIDTH_ABOUT: f32 = 360.0;
 pub const WIDTH_UNSAVED_CHANGES: f32 = 370.0;
 pub const WIDTH_OVERWRITE_CONFIRM: f32 = 390.0;
 pub const WIDTH_SETTINGS: f32 = 420.0;
@@ -848,101 +847,6 @@ pub fn show_shortcuts_dialog_modal(
     closed
 }
 
-/// Application metadata rendered by [`show_about_body`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AboutInfo<'a> {
-    pub app_name: &'a str,
-    pub version: &'a str,
-    pub tagline: &'a str,
-    pub description: &'a str,
-    pub details: &'a [(&'a str, &'a str)],
-}
-
-/// Body for a standard "About" dialog (`width = WIDTH_ABOUT = 360`).
-/// Returns `true` when closed.
-pub fn show_about_body(
-    ui: &mut Ui,
-    theme: &ThemeColors,
-    info: &AboutInfo<'_>,
-    just_opened: bool,
-) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(info.app_name)
-                .size(16.0)
-                .color(theme.text_primary)
-                .strong(),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new(format!("v{}", info.version))
-                    .size(12.0)
-                    .monospace()
-                    .color(theme.text_muted),
-            );
-        });
-    });
-    ui.add_space(4.0);
-    body_label(ui, theme, info.tagline);
-    if !info.description.is_empty() || !info.details.is_empty() {
-        ui.add_space(8.0);
-        Frame::new()
-            .fill(theme.bg_elevated)
-            .stroke(Stroke::new(1.0, theme.border_subtle))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if !info.description.is_empty() {
-                    body_label(ui, theme, info.description);
-                }
-                if !info.description.is_empty() && !info.details.is_empty() {
-                    ui.add_space(6.0);
-                }
-                for &(label, value) in info.details {
-                    ui.horizontal(|ui| {
-                        muted_label(ui, theme, label);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(value)
-                                    .size(12.0)
-                                    .monospace()
-                                    .color(theme.text_primary),
-                            );
-                        });
-                    });
-                }
-            });
-    }
-    ui.add_space(12.0);
-    let mut closed = false;
-    right_aligned_row(ui, |ui| {
-        if action_button(ui, theme, "Close", ButtonKind::Primary)
-            || enter_pressed(ui.ctx(), just_opened)
-        {
-            closed = true;
-        }
-    });
-    closed
-}
-
-/// Standalone modal wrapper around [`show_about_body`].
-pub fn show_about_modal(ctx: &egui::Context, theme: &ThemeColors, info: &AboutInfo<'_>) -> bool {
-    let closed = match show_modal_window(
-        ctx,
-        theme,
-        ModalConfig::blocking("About", WIDTH_ABOUT),
-        |ui, just_opened| show_about_body(ui, theme, info, just_opened),
-    ) {
-        ModalWindowResult::Escaped => true,
-        ModalWindowResult::Body(closed) => closed,
-    };
-    if closed {
-        reset_modal_open_state(ctx, "About");
-    }
-    closed
-}
-
 // ---------------------------------------------------------------------------
 // Standard Settings Modal
 // ---------------------------------------------------------------------------
@@ -1156,13 +1060,15 @@ pub fn settings_toggle_row(
 /// 1. `"Settings"` heading
 /// 2. `Appearance` segmented control (`System | Dark | Light`)
 /// 3. Optional app-specific preference sections rendered by `app_sections`
-/// 4. Standard `Updates` section (`Check for updates on launch` toggle + `Check for Updates…`)
+/// 4. Standard `Updates` section (`Check for updates on launch` toggle + current version
+///    alongside `Check for Updates…`)
 /// 5. Right-aligned `"Done"` (`ButtonKind::Primary`, with `Enter` dismiss when `!just_opened`)
 pub fn show_settings_body(
     ui: &mut Ui,
     theme: &ThemeColors,
     current_theme: ColorTheme,
     auto_check_updates: bool,
+    current_version: &str,
     just_opened: bool,
     app_sections: impl FnOnce(&mut Ui, &ThemeColors),
 ) -> SettingsModalOutcome {
@@ -1187,9 +1093,20 @@ pub fn show_settings_body(
         outcome.check_updates_on_launch = Some(auto_check);
     }
     ui.add_space(6.0);
+    let version = current_version.trim_start_matches('v');
     ui.horizontal(|ui| {
         ui.add_space(6.0);
-        muted_label(ui, theme, "Check GitHub for a newer release");
+        ui.label(
+            egui::RichText::new("Version")
+                .size(12.0)
+                .color(theme.text_muted),
+        );
+        ui.label(
+            egui::RichText::new(format!("v{version}"))
+                .size(12.0)
+                .monospace()
+                .color(theme.text_secondary),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(6.0);
             if action_button(ui, theme, "Check for Updates…", ButtonKind::Secondary) {
@@ -1215,6 +1132,7 @@ pub fn show_settings_modal(
     theme: &ThemeColors,
     current_theme: ColorTheme,
     auto_check_updates: bool,
+    current_version: &str,
     app_sections: impl FnOnce(&mut Ui, &ThemeColors),
 ) -> SettingsModalOutcome {
     let outcome = match show_modal_window(
@@ -1227,6 +1145,7 @@ pub fn show_settings_modal(
                 theme,
                 current_theme,
                 auto_check_updates,
+                current_version,
                 just_opened,
                 app_sections,
             )

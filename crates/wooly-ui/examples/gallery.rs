@@ -10,11 +10,10 @@ use wooly_ui::chrome::{
 };
 use wooly_ui::icons::{CoreIcon, CoreIconAtlas};
 use wooly_ui::modal::{
-    settings_section_heading, settings_toggle_row, show_about_modal, show_alert_modal,
-    show_confirm_delete_modal, show_crash_recovery_modal, show_overwrite_confirm_modal,
-    show_settings_modal, show_shortcuts_dialog_modal, show_unsaved_changes_modal,
-    show_update_dialog_modal, AboutInfo, CrashRecoveryItem, ShortcutGroup, UnsavedChangesPrompt,
-    UpdateDialogSummary, UpdateDialogView,
+    settings_section_heading, settings_toggle_row, show_alert_modal, show_confirm_delete_modal,
+    show_crash_recovery_modal, show_overwrite_confirm_modal, show_settings_modal,
+    show_shortcuts_dialog_modal, show_unsaved_changes_modal, show_update_dialog_modal,
+    CrashRecoveryItem, ShortcutGroup, UnsavedChangesPrompt, UpdateDialogSummary, UpdateDialogView,
 };
 use wooly_ui::widgets::{
     action_button, hairline_frame, icon_button_compact, panel_frame, section_label,
@@ -37,7 +36,6 @@ enum ActiveModal {
     UpdateChecking(Instant),
     Settings,
     Shortcuts,
-    About,
 }
 
 struct DemoTab {
@@ -418,7 +416,6 @@ impl eframe::App for GalleryApp {
                                             ),
                                             ("Settings", ActiveModal::Settings),
                                             ("Shortcuts", ActiveModal::Shortcuts),
-                                            ("About", ActiveModal::About),
                                         ] {
                                             if action_button(
                                                 ui,
@@ -567,6 +564,7 @@ impl eframe::App for GalleryApp {
                         &theme,
                         self.color_theme,
                         self.auto_check_updates,
+                        env!("CARGO_PKG_VERSION"),
                         |ui, theme| {
                             settings_section_heading(ui, theme, "GENERAL");
                             settings_toggle_row(
@@ -613,18 +611,6 @@ impl eframe::App for GalleryApp {
                         },
                     ];
                     if show_shortcuts_dialog_modal(&ctx, &theme, "Keyboard shortcuts", GROUPS) {
-                        self.active_modal = None;
-                    }
-                }
-                ActiveModal::About => {
-                    let info = AboutInfo {
-                        app_name: "Wooly Gallery",
-                        version: env!("CARGO_PKG_VERSION"),
-                        tagline: "Wooly UI component & dialog reference.",
-                        description: "Preview every shared wooly-ui widget, color token, and standard modal dialog.",
-                        details: &[("Engine", "Rust · egui · wgpu"), ("Suite", "wooly-suite")],
-                    };
-                    if show_about_modal(&ctx, &theme, &info) {
                         self.active_modal = None;
                     }
                 }

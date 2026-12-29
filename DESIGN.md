@@ -159,8 +159,8 @@ Every blocking modal across the suite **must** be rendered via `wooly_ui::modal:
 | Replace existing file? | `show_overwrite_confirm_body` / `_modal` | `390px` | Cancel |
 | Destructive delete | `show_confirm_delete_body` / `_modal` | `320px` | Cancel |
 | Updates | `show_update_dialog_body` / `_modal` | `380px` | Blocked while Checking/Downloading |
+| Settings | `show_settings_body` / `_modal` | `420px` | Close |
 | Keyboard shortcuts | `show_shortcuts_reference_list` / `_dialog_body` | `440px` | Close |
-| About | `show_about_body` / `_modal` | `360px` | Close |
 
 ### Copy Style Rules
 - **Dialog headings**: Sentence case (`"Unsaved changes"`, `"Crash recovery"`, `"Replace existing file?"`, `"Delete layer"`).
@@ -179,9 +179,8 @@ Keep the top-level hamburger menu (`≡`) compact and scannable: aim for ≤ 6�
 3. *(App-specific domain menus — e.g. `Canvas` / `Layer` / `Adjustments` / `Palettes` in Paint; `Insert` / `Format` in Docs)*
 4. **View** — `Zoom In` (`Ctrl+=`), `Zoom Out` (`Ctrl+-`), `Zoom 100%` (`Ctrl+1`), `Fit to Screen/Width` (`Ctrl+0`), separator, app view toggles, separator, sidebar toggles (using `check_menu_item` with active checkmarks).
 5. **Bottom App Section** (separated by a hairline divider — direct rows, not a nested submenu):
-   - `Settings…` (`Ctrl+,`) — opens the canonical Wooly Settings modal (`wooly_ui::modal::show_settings_body` / `show_settings_modal`, `WIDTH_SETTINGS = 420`): `Appearance` (`System | Dark | Light` segmented control), app-specific sections using `settings_toggle_row`, and the standard `Updates` section (`Check for updates on launch` + `Check for Updates…`).
+   - `Settings…` (`Ctrl+,`) — opens the canonical Wooly Settings modal (`wooly_ui::modal::show_settings_body` / `show_settings_modal`, `WIDTH_SETTINGS = 420`): `Appearance` (`System | Dark | Light` segmented control), app-specific sections using `settings_toggle_row`, and the standard `Updates` section (`Check for updates on launch` + current version number alongside `Check for Updates…`).
    - `Keybinds…` / `Keyboard Shortcuts…` — opens the app's shortcuts or keybinds dialog.
-   - `About <App>…` — opens the standard `About` modal (`show_about_body`).
 
 Use `wooly_ui::chrome::menu_item` and `check_menu_item` uniformly across all menus (including context menus) so shortcut alignment, compact popup auto-sizing, and the fixed leading checkmark gutter (`✓`) stay consistent across checked and unchecked items. Do not duplicate the same command across multiple top-level menus, and disable `Edit → Undo` / `Redo` whenever the respective history stack is empty.
 
