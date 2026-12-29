@@ -59,6 +59,40 @@ pub fn default_viewport_builder(
     viewport
 }
 
+/// Format the canonical Wooly OS window title (`"• {doc_name} — {app_name}"` when modified,
+/// or `"{doc_name} — {app_name}"` when clean).
+pub fn format_window_title(doc_name: &str, modified: bool, app_name: &str) -> String {
+    if modified {
+        format!("• {doc_name} — {app_name}")
+    } else {
+        format!("{doc_name} — {app_name}")
+    }
+}
+
+/// Synchronize the OS viewport title with the active document, only sending
+/// [`egui::ViewportCommand::Title`] when the formatted string changes.
+pub fn sync_window_title(
+    ctx: &egui::Context,
+    last_title: &mut String,
+    doc_name: &str,
+    modified: bool,
+    app_name: &str,
+) {
+    let next = format_window_title(doc_name, modified, app_name);
+    if *last_title != next {
+        *last_title = next.clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(next));
+    }
+}
+
+/// Disable egui's built-in `Ctrl+=`/`Ctrl+-`/`Ctrl+0` UI scaling so applications that bind
+/// those shortcuts to canvas or document zoom never accidentally scale the UI chrome.
+pub fn disable_ui_zoom_with_keyboard(ctx: &egui::Context) {
+    ctx.options_mut(|opts| {
+        opts.zoom_with_keyboard = false;
+    });
+}
+
 /// Paint the crisp 1px outer CSD border when the window is not maximized.
 pub fn paint_csd_border(
     ctx: &egui::Context,
@@ -1106,5 +1140,23 @@ mod tests {
         );
         out.textures_delta.clear();
         assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Default);
+    }
+
+    #[test]
+    fn format_and_sync_window_title_updates_only_on_change() {
+        assert_eq!(
+            format_window_title("Untitled", false, "Wooly Paint"),
+            "Untitled — Wooly Paint"
+        );
+        assert_eq!(
+            format_window_title("sketch.ora", true, "Wooly Paint"),
+            "• sketch.ora — Wooly Paint"
+        );
+        let ctx = egui::Context::default();
+        let mut last = String::new();
+        sync_window_title(&ctx, &mut last, "doc.wdoc", true, "Wooly Docs");
+        assert_eq!(last, "• doc.wdoc — Wooly Docs");
+        disable_ui_zoom_with_keyboard(&ctx);
+        assert!(!ctx.options(|o| o.zoom_with_keyboard));
     }
 }

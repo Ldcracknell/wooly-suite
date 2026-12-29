@@ -20,9 +20,9 @@ Pin a tagged release in your app's `Cargo.toml`:
 
 ```toml
 [dependencies]
-wooly-settings = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.3.0" }
-wooly-ui = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.3.0" }
-wooly-updater = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.3.0" }
+wooly-settings = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.4.0" }
+wooly-ui = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.4.0" }
+wooly-updater = { git = "https://github.com/Ldcracknell/wooly-suite", tag = "v0.4.0" }
 ```
 
 ### Local Cross-Repo Iteration

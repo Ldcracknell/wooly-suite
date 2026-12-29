@@ -63,8 +63,15 @@ Every Wooly desktop app uses a borderless Client-Side Decorated (CSD) shell buil
 - **Initial window size**: `1280 × 800` (`DEFAULT_WINDOW_SIZE`)
 - **Minimum window size**: `860 × 560` (`MIN_WINDOW_SIZE`)
 - **App ID convention**: `dev.woolymelon.Wooly<AppName>` (e.g. `dev.woolymelon.WoolyPaint`, `dev.woolymelon.WoolyDocs`), matching `.desktop` `StartupWMClass`.
+- **Dynamic window title**: Call `wooly_ui::chrome::sync_window_title(ctx, &mut last_title, doc_name, modified, app_name)` every frame so OS taskbars and window switchers display `"• {doc_name} — {App}"` when dirty and `"{doc_name} — {App}"` when clean.
+- **Disable UI zoom shortcuts**: Call `wooly_ui::chrome::disable_ui_zoom_with_keyboard(ctx)` on startup (and when resetting options) in any app that binds `Ctrl+=`/`Ctrl+-`/`Ctrl+0` to document or canvas zoom so UI chrome never accidentally scales.
 - **Outer border**: Call `paint_csd_border(ctx, &theme, content_rect, maximized)` to draw a crisp `1px Inside border_subtle` outline whenever unmaximized.
 - **Edge resize**: Call `handle_csd_resize(...)` on every frame when not blocked by a modal, maximize state, or active canvas drag.
+
+### Tab Naming & Duplicate Conventions
+- **Saved files**: Preserve the filename **with extension** (`photo.png`, `notes.wdoc`) so sibling files with different extensions never collide; disambiguate identical basenames across directories with the parent folder name.
+- **Untitled tabs**: Name the first blank tab `"Untitled"` and subsequent untitled tabs `"Untitled 2"`, `"Untitled 3"`, etc. (never `"Untitled (2)"`).
+- **Duplicate Tab**: Insert the duplicate immediately after the source tab (`index + 1`).
 
 ### Standard Shell Anatomy
 1. **Top Strip (`38px` exact height, `bg_base`, `Margin::symmetric(8, 5)`) — use `wooly_ui::chrome::show_tab_strip`**:
@@ -85,7 +92,7 @@ Every Wooly desktop app uses a borderless Client-Side Decorated (CSD) shell buil
 
 ### Transient Feedback Overlays
 - **Floating Toast**: Use `wooly_ui::chrome::ToastState` (wraps `paint_floating_toast` + `toast_alpha`: `2400ms` total, `350ms` linear fade, sleeps until fade begins and repaints at ~60fps only during fade, `bg_surface` 94% alpha, `8px` radius, `1px border_strong`, `12×6` padding, text wrapped to canvas width, centered `14px` above workspace bottom).
-- **File Drag-and-Drop**: `paint_drop_files_overlay` (`Order::Tooltip`, theme-aware full-window scrim, `2px accent` solid inset rect, centered `10px` `bg_surface` card with wrapped label).
+- **File Drag-and-Drop**: `paint_drop_files_overlay` (`Order::Tooltip`, theme-aware full-window scrim, `2px accent` solid inset rect, centered `10px` `bg_surface` card with wrapped label). Always suppress file-drop overlays, dropped-file loading, and queued CLI opens while a blocking modal (such as `CrashRecovery` or `UnsavedChanges`) is active.
 - **Busy Spinner**: `paint_busy_overlay` (`Order::Foreground`, centered non-interactable Wooly surface card — `bg_surface`, `1px border_strong`, `10px` radius, `12×8` padding — with `ui.spinner()` + concise label).
 
 ---
@@ -96,6 +103,7 @@ Every Wooly desktop app uses a borderless Client-Side Decorated (CSD) shell buil
 |---|---|---|
 | Standard icon button | `icon_button` / `icon_button_tex` | `28×28`, `16px` glyph, `6px` radius, focus ring, `Role::Button` |
 | Compact toolbar icon button | `icon_button_compact*` | `24×24`, `14px` glyph, `6px` radius, focus ring, `Role::Button` |
+| Compact toolbar text toggle | `text_toggle_button_compact` | `24×24`, `11pt` label, `6px` radius, matches `icon_button_compact` active/focus/a11y styling |
 | Modal / form button | `action_button` / `action_button_response` | `min 72×28`, `14px` horizontal padding, `13pt`, `6px` radius, focus ring (`Primary`, `Secondary`, `Danger`) |
 | Inline toolbar action pill | `toolbar_action_button` / `_response` | `22px` height, `11.5pt`, `5px` radius, focus ring — **never use in modal footers** |
 | Segmented control | `segmented_control` / `_full_width` | `26px` / `28px` height, `bg_elevated` track, `bg_active` selected/pressed pill, Left/Right arrow nav + focus ring |
@@ -167,10 +175,10 @@ Every blocking modal across the suite **must** be rendered via `wooly_ui::modal:
 1. **File** — `New` (`Ctrl+N`), *(optional app new variants)*, `Open…` (`Ctrl+O`), `Recent Files` (`wooly_ui::chrome::recent_files_menu`, disambiguating colliding basenames with `" — <parent>"`), separator, `Save` (`Ctrl+S`), `Save As…` (`Ctrl+Shift+S`), `Export…` (`Ctrl+E`), `Close Tab` (`Ctrl+W`), `Reopen Closed Tab` (`Ctrl+Shift+T`), separator, `Quit` (`Ctrl+Q`).
 2. **Edit** — `Undo` (`Ctrl+Z`), `Redo` (`Ctrl+Shift+Z`), separator, `Cut` (`Ctrl+X`), `Copy` (`Ctrl+C`), `Paste` (`Ctrl+V`), *(optional app paste variants)*, separator, `Select All` (`Ctrl+A`), *(app edit items)*.
 3. *(App-specific domain menus — e.g. `Canvas` / `Layer` / `Adjustments` in Paint; `Insert` / `Format` / `Tools` in Docs)*
-4. **View** — `Zoom In` (`Ctrl+=`), `Zoom Out` (`Ctrl+-`), `Zoom 100%` (`Ctrl+1`), `Fit to Screen/Width` (`Ctrl+0`), separator, app view toggles, separator, sidebar toggles.
-5. **Settings** — `Appearance` (`wooly_ui::chrome::appearance_menu`: System / Dark / Light), app preference toggles, `Keybinds…` / `Keyboard Shortcuts…`, checkbox `Check for Updates on Launch`, `Check for Updates…`, *(optional `About <App>…`)*.
+4. **View** — `Zoom In` (`Ctrl+=`), `Zoom Out` (`Ctrl+-`), `Zoom 100%` (`Ctrl+1`), `Fit to Screen/Width` (`Ctrl+0`), separator, app view toggles, separator, sidebar toggles (using `check_menu_item` with active checkmarks).
+5. **Settings** — `Appearance` (`wooly_ui::chrome::appearance_menu`: System / Dark / Light), app preference toggles (using `check_menu_item`, not raw `ui.checkbox`), `Keybinds…` / `Keyboard Shortcuts…`, `check_menu_item` `Check for Updates on Launch`, `Check for Updates…`, separator, `About <App>…`.
 
-Use `wooly_ui::chrome::menu_item` and `check_menu_item` so shortcut alignment and the fixed `16px` leading checkmark gutter (`✓`) align labels pixel-perfectly across checked and unchecked items.
+Use `wooly_ui::chrome::menu_item` and `check_menu_item` uniformly across all menus (including `Settings` and context menus) so shortcut alignment and the fixed `16px` leading checkmark gutter (`✓`) align labels pixel-perfectly across checked and unchecked items. Do not duplicate the same command across multiple top-level menus, and disable `Edit → Undo` / `Redo` whenever the respective history stack is empty.
 
 ### Reserved Suite Shortcuts
 

@@ -127,6 +127,10 @@ pub fn modal_frame(theme: &ThemeColors) -> Frame {
 /// Render a Wooly modal shell with scrim, `set_modal_layer` focus isolation, popup-safe
 /// Escape consumption, multi-pass `just_opened` frame guard, responsive width clamping,
 /// and canonical hairline framing.
+///
+/// **Important**: When `body` returns a closing outcome, callers using `show_modal_window`
+/// directly should call [`reset_modal_open_state`] with `config.id` so a subsequent modal
+/// with the same ID opened on the next frame gets a fresh `just_opened` guard.
 pub fn show_modal_window<T>(
     ctx: &egui::Context,
     theme: &ThemeColors,

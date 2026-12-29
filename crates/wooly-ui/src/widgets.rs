@@ -222,6 +222,68 @@ pub fn toolbar_action_button(
     toolbar_action_button_response(ui, theme, label, primary).clicked()
 }
 
+/// Compact `24×24` text toggle button matching [`icon_button_compact`] styling, focus ring,
+/// and accessibility metadata (ideal for compact Find/filter toggles such as `"Aa"` or `"W"`).
+pub fn text_toggle_button_compact(
+    ui: &mut Ui,
+    theme: &ThemeColors,
+    label: &str,
+    active: bool,
+    tooltip: &str,
+) -> Response {
+    let enabled = ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON_BTN_COMPACT), Sense::click());
+    let fill = if !enabled {
+        Color32::TRANSPARENT
+    } else if response.is_pointer_button_down_on() {
+        theme.bg_active
+    } else if active {
+        theme.icon_active_bg
+    } else if response.hovered() {
+        theme.bg_hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), fill);
+    }
+    if active && enabled {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, theme.border_strong),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if enabled && response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.5, theme.focus_ring),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let text_color = if !enabled {
+        theme.text_secondary
+    } else if active {
+        theme.icon_active_fg
+    } else if response.hovered() {
+        theme.text_primary
+    } else {
+        theme.text_secondary
+    };
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::proportional(11.0),
+        text_color,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, text_color);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, tooltip));
+    hover_tooltip(response, tooltip)
+}
+
 /// Standard `28×28` Wooly icon button (`16px` glyph).
 pub fn icon_button<K: Copy, P: IconProvider<K>>(
     ui: &mut Ui,
@@ -1575,5 +1637,55 @@ mod tests {
         out.textures_delta.clear();
         assert!(close_clicked, "middle-clicking over × must set close_clicked");
         assert!(middle_clicked, "middle-clicking over × must set middle_clicked");
+    }
+
+    #[test]
+    fn text_toggle_button_compact_renders_and_clicks() {
+        let ctx = egui::Context::default();
+        let theme = ThemeColors::dark();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 60.0));
+        let mut btn_rect = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let resp = text_toggle_button_compact(ui, &theme, "Aa", false, "Match case");
+                btn_rect = resp.rect;
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(btn_rect.size(), Vec2::splat(ICON_BTN_COMPACT));
+
+        let click = btn_rect.center();
+        let mut clicked = false;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0),
+                events: vec![
+                    egui::Event::PointerMoved(click),
+                    egui::Event::PointerButton {
+                        pos: click,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: click,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                clicked = text_toggle_button_compact(ui, &theme, "Aa", true, "Match case").clicked();
+            },
+        );
+        out.textures_delta.clear();
+        assert!(clicked);
     }
 }
